@@ -16,9 +16,9 @@ Elite 离线工具支持 `diagonal-07`、`diagonal-08` 两种站点，以及 RRD
 
 ## 安装
 
-需要 Python 3.12+。当前验证环境为 **CPython 3.12 / Linux x86-64**，使用与 [SDK 来源记录](vendor/libpyelite-provenance.json) 匹配的 `libpyelite` wheel。
+需要 Python 3.12+。当前验证环境为 **CPython 3.12 / Linux x86-64**，使用与 [SDK 来源记录](vendor/libpyelite-provenance.json) 匹配的 `libpyelite` wheel，以及同源的 `xense-roboguard`。
 
-wheel 不随 Git 仓库分发，需单独取得或按来源记录构建；同为 `0.1.0` 的其他构建不保证兼容。在仓库根目录执行：
+`libpyelite` 只负责规划、限幅与下发；碰撞检测、屏障与整段认证由平级的 `xense-roboguard` 提供，本仓库的 `xense_motion_viewer.collision` 负责把两者接起来。两个 wheel 都不随 Git 仓库分发，需单独取得或按来源构建；同为 `0.1.0` 的其他构建不保证兼容。在仓库根目录执行：
 
 ```sh
 python3.12 -m venv .venv
@@ -26,6 +26,7 @@ source .venv/bin/activate
 
 # 替换为已取得的匹配 wheel 路径
 python -m pip install /path/to/libpyelite-0.1.0-cp312-cp312-linux_x86_64.whl
+python -m pip install /path/to/xense_roboguard-0.1.0-cp312-cp312-linux_x86_64.whl
 python -m pip install -e '.[elite,rerun,qt]'
 ```
 
