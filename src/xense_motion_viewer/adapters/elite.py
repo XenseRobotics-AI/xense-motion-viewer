@@ -617,11 +617,13 @@ def _parser(qt=False):
 
 def _simulation(args):
     try:
-        from libpyelite.sim import StationSimulation, load_recipe
+        from libpyelite.sim import load_recipe
+
+        from xense_motion_viewer.collision import GuardedStationSimulation
     except ImportError as exc:
         raise RuntimeError(
-            'Elite requires the current-production-source libpyelite wheel and its dependencies. '
-            'See README.md installation: install the matching libpyelite wheel, '
+            'Elite requires the current-production-source libpyelite wheel, xense-roboguard, and their '
+            'dependencies. See README.md installation: install both wheels, '
             'then python -m pip install -e ".[elite,rerun,qt]" from the repository. '
             f'A same-version older wheel is insufficient. Original import error: {exc}'
         ) from exc
@@ -632,8 +634,8 @@ def _simulation(args):
         collision = (settings or {}).get('native_collision_profile')
     if collision in ('off', 'none', 'null'):
         collision = None
-    return StationSimulation(station, settings=settings, collision_profile=collision,
-                             end_effector=getattr(args, 'end_effector', None))
+    return GuardedStationSimulation(station, settings=settings, collision_profile=collision,
+                                     end_effector=getattr(args, 'end_effector', None))
 
 
 def _open_recording_viewer(recording, port, *, prepare=None):
