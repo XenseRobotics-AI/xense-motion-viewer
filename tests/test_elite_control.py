@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip('libpyelite')
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from libpyelite.control_profile import describe_config
 from xense_motion_viewer import JointTarget, RobotSession, TcpTarget
 from xense_motion_viewer.adapters.elite import EliteStationAdapter, _simulation

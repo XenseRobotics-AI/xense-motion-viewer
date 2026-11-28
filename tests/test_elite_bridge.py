@@ -8,7 +8,7 @@ import pytest
 from rrd_reader import RrdReader
 
 pytest.importorskip('libpyelite')
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from xense_motion_viewer.adapters.elite import EliteStationAdapter
 from xense_motion_viewer.urdf import URDFModel
 

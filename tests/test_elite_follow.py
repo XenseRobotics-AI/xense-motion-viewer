@@ -12,7 +12,7 @@ import pytest
 def test_environment_identity_includes_gripper_geometry_and_motion(change):
     pytest.importorskip('libpyelite')
     pytest.importorskip('PySide6')
-    from libpyelite.sim import StationSimulation
+    from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
     from xense_motion_viewer.adapters.elite import EliteStationAdapter
     from xense_motion_viewer.adapters.elite_follow import build_info
     sim = StationSimulation(collision_profile='auto')

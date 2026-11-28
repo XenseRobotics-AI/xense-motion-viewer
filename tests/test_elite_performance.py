@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip('libpyelite')
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from xense_motion_viewer import RobotState
 from xense_motion_viewer.adapters.elite import EliteStationAdapter, EliteSandboxRuntime, _LatestDisplay
 from xense_motion_viewer.rerun_renderer import RerunRenderer

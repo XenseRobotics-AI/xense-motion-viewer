@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 import rerun as rr
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from PySide6.QtWidgets import QTabWidget
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtWidgets import QStyle, QStyleOptionSlider

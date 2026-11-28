@@ -95,7 +95,7 @@ def test_bundled_episode_preserves_source_values_and_needs_no_mount():
 def test_display_samples_follow_time_grid_and_include_final_state(monkeypatch, capsys, hz, period):
     pytest.importorskip('libpyelite')
     pytest.importorskip('rerun')
-    from libpyelite.sim import StationSimulation
+    from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
     from xense_motion_viewer.adapters import elite
     from xense_motion_viewer.adapters.elite_policy import main
     from xense_motion_viewer.streams import VisualizationWorker
