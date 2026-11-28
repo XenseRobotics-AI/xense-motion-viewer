@@ -735,26 +735,50 @@ def record_main(argv=None):
 
 
 def _qt_environment():
-    # Configure plugins from the wheel that supplies Qt. Never call the vendor
-    # CLI bootstrap: it execs libpyelite.sim and would launch the Meshcat CLI.
+    """Point Qt at the plugin directory of the wheel that provides it.
+
+    PySide6 wheels carry an RPATH for their bundled Qt libraries, so importing
+    the bindings needs no loader help. An earlier version re-ran this module
+    through ``os.execve`` with ``LD_LIBRARY_PATH`` pointing at ``PySide6/Qt/lib``;
+    that replaced the interpreter before any output was flushed and, where the
+    directory shadows system libraries, left the child spinning at startup.
+    Never call the vendor CLI bootstrap either: it execs libpyelite.sim and would
+    launch the Meshcat CLI.
+    """
     spec = importlib.util.find_spec('PySide6')
     if spec is None or spec.origin is None:
         raise RuntimeError('Install xense-motion-viewer[qt] for the Qt input UI')
     root = Path(spec.origin).parent / 'Qt'
     if (root / 'plugins/platforms').is_dir():
-        os.environ['QT_PLUGIN_PATH'] = str(root / 'plugins')
-        os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'] = str(root / 'plugins/platforms')
+        os.environ.setdefault('QT_PLUGIN_PATH', str(root / 'plugins'))
+        os.environ.setdefault('QT_QPA_PLATFORM_PLUGIN_PATH', str(root / 'plugins/platforms'))
     return root / 'lib'
 
 
+def _load_qt_libraries(qt_lib):
+    """Load Qt's own shared libraries from the wheel only if the import fails.
+
+    ``ctypes`` loads individual libraries with ``RTLD_GLOBAL``, which lets the
+    Qt bindings resolve them without putting the whole directory on
+    ``LD_LIBRARY_PATH`` (and without re-executing the interpreter to do it).
+    """
+    try:
+        import PySide6.QtCore  # noqa: F401
+        return
+    except ImportError:
+        pass
+    if not qt_lib.is_dir():
+        return
+    import ctypes
+    for library in sorted(qt_lib.glob('libQt6*.so.6')):
+        try:
+            ctypes.CDLL(str(library), mode=ctypes.RTLD_GLOBAL)
+        except OSError:
+            continue
+
+
 def qt_main(argv=None):
-    qt_lib = _qt_environment()
-    paths = [p for p in os.environ.get('LD_LIBRARY_PATH', '').split(':') if p]
-    if (argv is None and sys.platform.startswith('linux') and
-            (qt_lib / 'libQt6Core.so.6').is_file() and (not paths or paths[0] != str(qt_lib))):
-        env = os.environ.copy()
-        env['LD_LIBRARY_PATH'] = ':'.join([str(qt_lib), *[p for p in paths if p != str(qt_lib)]])
-        os.execve(sys.executable, [sys.executable, '-m', 'xense_motion_viewer.adapters.elite', *sys.argv[1:]], env)
+    _load_qt_libraries(_qt_environment())
     parser = _parser(qt=True)
     args = parser.parse_args(argv)
     if not np.isfinite(args.xyz_range) or args.xyz_range <= 0:
