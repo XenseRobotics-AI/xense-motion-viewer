@@ -16,6 +16,35 @@ from xense_motion_viewer import JointTarget, TcpTarget
 from xense_motion_viewer.adapters.elite import EliteRerunView, make_qt_window
 
 
+def check_window_sizes(app, window):
+    tabs = window.findChild(QTabWidget)
+    panels = window.follow_panel
+    controls = (window.right_joints.controls[-1].spin, window.right_pose.controls['yaw'].spin, panels.pads['right'])
+    groups = ((window.left_joints.widget, window.right_joints.widget),
+              (window.left_pose.widget, window.right_pose.widget),
+              (panels.pads['left'].parentWidget(), panels.pads['right'].parentWidget()))
+
+    for width in (1240, 500, 1240):
+        window.resize(width, 700)
+        for index, ((left, right), control) in enumerate(zip(groups, controls, strict=True)):
+            tabs.setCurrentIndex(index)
+            page = tabs.currentWidget()
+            def fits():
+                arranged = (right.y() > left.geometry().bottom() if width == 500
+                            else right.x() > left.geometry().right())
+                return window.width() == width and not page.horizontalScrollBar().maximum() and arranged
+
+            deadline = time.monotonic() + 2
+            while not fits() and time.monotonic() < deadline:
+                QTest.qWait(10)
+            assert fits()
+            page.ensureWidgetVisible(control)
+            assert page.viewport().rect().contains(control.mapTo(page.viewport(), control.rect().center()))
+            page.verticalScrollBar().setValue(0)
+    tabs.setCurrentIndex(0)
+    app.processEvents()
+
+
 def main(directory):
     directory.mkdir(parents=True, exist_ok=True)
     sim = StationSimulation(collision_profile='auto')
@@ -32,6 +61,7 @@ def main(directory):
     window.render_timer.stop()
     window.show()
     app.processEvents()
+    check_window_sizes(app, window)
     assert accepted == []
     before = sim.q.copy()
     control = window.left_joints.controls[0]
