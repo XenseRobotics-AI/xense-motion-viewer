@@ -456,9 +456,6 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
         def update(self, model):
             view.update(simulation)
 
-        def set_collision_visible(self, visible):
-            view.set_collision_visible(visible)
-
     window = make_window(qt, Facade(), ViewerFacade() if view else None, xyz_range)
     window.setWindowTitle(simulation.assembly.model.label + ' FK / IK / Follow — Rerun offline sandbox')
     for label in window.findChildren(qt['QLabel']):
@@ -472,6 +469,16 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
             if view:
                 button.clicked.connect(view.open)
                 button.setEnabled(getattr(view.renderer.recording, '_xmv_server', None) is not None)
+    viewer_row = next(row for row in window.findChildren(qt['QHBoxLayout'])
+                      if row.indexOf(window.mesh_status) >= 0)
+    toggle = qt['QPushButton']('显示碰撞包络')
+    toggle.setCheckable(True)
+    toggle.setEnabled(view is not None and bool(adapter.describe().collision_meshes))
+    if view:
+        toggle.setChecked(view.collision_visible)
+        toggle.toggled.connect(view.set_collision_visible)
+    viewer_row.addWidget(toggle)
+    window.collision_toggle = toggle
     receipt_label = qt['QLabel']('Input owner: qt · target submission does not mean sent or achieved.')
     receipt_label.setWordWrap(True)
     window.centralWidget().layout().addWidget(receipt_label)
@@ -820,20 +827,14 @@ def qt_main(argv=None):
         window.advance(130)
         np.testing.assert_allclose([view.adapter.grippers.opening(s) for s in ('left', 'right')],
                                    [.4, .6], atol=1e-12, rtol=0)
-        toggle = next(
-            (button for button in window.findChildren(__import__('PySide6.QtWidgets', fromlist=['QPushButton']).QPushButton)
-             if button.text() == '显示碰撞包络'), None)
-        if toggle is not None:
-            toggle.setChecked(True)
-        else:
-            view.set_collision_visible(True)
-        assert view.collision_visible
-        if toggle is not None:
-            toggle.setChecked(False)
-        else:
-            view.set_collision_visible(False)
-        assert not view.collision_visible
-        collision_toggled = True
+        toggle = window.collision_toggle
+        collision_toggled = sim.collision is not None
+        assert toggle.isEnabled() == collision_toggled
+        if collision_toggled:
+            toggle.click()
+            assert toggle.isChecked() and view.collision_visible
+            toggle.click()
+            assert not toggle.isChecked() and not view.collision_visible
         window._reset_home()
         window.render_timer.stop()
         np.testing.assert_allclose(sim.q, sim.home_q)

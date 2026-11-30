@@ -34,14 +34,8 @@ def blocked(*args, **kwargs):
 view.renderer.update = blocked
 app, window = make_qt_window(sim, view)
 window.show()
-# libpyelite's window is control-only after the split; the collision envelope
-# toggle lives on the workbench view. Use the button when a host provides one.
-toggle = next((b for b in window.findChildren(QPushButton) if b.text() == '显示碰撞包络'), None)
-def set_collision_visible(visible):
-    if toggle is not None:
-        toggle.setChecked(bool(visible))
-    else:
-        view.set_collision_visible(bool(visible))
+toggle = next(b for b in window.findChildren(QPushButton) if b.text() == '显示碰撞包络')
+assert toggle.isVisible() and toggle.isEnabled()
 joint = window.left_joints.controls[0]; initial_joint = joint.slider.value()
 pose = window.left_pose.controls['x']; initial_pose = pose.slider.value()
 before = sim.q.copy(); ticks = []; callbacks = []; errors = []
@@ -54,7 +48,7 @@ def tick():
             joint.slider.setValue(initial_joint + (len(ticks) % 3))
         else:
             pose.slider.setValue(initial_pose + (len(ticks) % 2))
-        set_collision_visible(len(ticks) % 2 == 0)
+        toggle.setChecked(len(ticks) % 2 == 0)
         callbacks.append(time.perf_counter()-t)
         if elapsed > .6:
             assert entered.is_set()
@@ -63,7 +57,7 @@ def tick():
             before_reset_time = view._last_state.time
             window._reset_home(); window.render_timer.stop(); window.advance(4)
             assert view._last_state.time >= before_reset_time, 'Display time moved backwards after reset'
-            set_collision_visible(True)
+            toggle.setChecked(True)
             timer.stop(); release.set(); app.quit()
     except Exception as exc:
         errors.append(repr(exc)); release.set(); timer.stop(); app.quit()
