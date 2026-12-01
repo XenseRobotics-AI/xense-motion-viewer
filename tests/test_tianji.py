@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -64,10 +65,99 @@ def test_explicit_off_is_visible_and_bad_profile_cannot_start(tmp_path):
         TianjiSimulation(collision_profile=str(tmp_path/'absent.json'))
 
 
-def test_production_qt_motion_and_collision(tmp_path):
+@pytest.mark.parametrize('record', [False, True], ids=['controls', 'recording'])
+def test_production_qt_motion_and_collision(tmp_path, record):
     pytest.importorskip('PySide6')
+    if record:
+        for module in ('rerun', 'trimesh', 'collada'):
+            pytest.importorskip(module)
     env = os.environ | {'QT_QPA_PLATFORM': 'offscreen'}
     probe = Path(__file__).with_name('tianji_qt_probe.py')
-    result = subprocess.run([sys.executable, str(probe), str(tmp_path)], env=env, capture_output=True,
-                            text=True, timeout=45)
+    args = [sys.executable, str(probe), str(tmp_path)]
+    if record:
+        args.append('--record')
+    result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
+    pytest.importorskip('PySide6')
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from xense_motion_viewer.adapters.tianji_qt import TianjiWindow
+
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    app = QApplication.instance() or QApplication([])
+    sim = TianjiSimulation('tianji-bare')
+    window = TianjiWindow(sim)
+    window.show()
+    def wait_for(condition):
+        deadline = monotonic() + 4
+        while not condition():
+            assert monotonic() < deadline, window.message.text()
+            app.processEvents()
+            sleep(.005)
+
+    try:
+        window.duration.setValue(.8)
+        for side, j4 in zip(SIDES, [-25, -20], strict=True):
+            window.fields['joint', side][3].setValue(j4)
+        window.findChild(QPushButton, 'trajectory').click()
+        wait_for(lambda: sim.native.get_status().trajectory_done_sequence == 1)
+        window.stop_button.click()
+        wait_for(lambda: window.controls.isEnabled())
+        window.controls.setCurrentIndex(1)
+        window.fields['tcp', 'left'][0].setValue(2.5)
+        window.findChild(QPushButton, 'submit_tcp_left').click()
+        wait_for(lambda: 'IK 拒绝' in window.message.text())
+        before = sim.snapshot().tcp_poses['right']
+        failures = sim.native.get_status().ik_failure_count
+        held_sequence = sim.native.get_status().target_sequence
+        x = window.fields['tcp', 'right'][0]
+        x.setValue(x.value() + .008)
+        right = window.findChild(QPushButton, 'submit_tcp_right')
+        right.click()
+        for _ in range(15):
+            app.processEvents()
+            sleep(.01)
+        assert not right.isEnabled() and not sim.targets
+        assert sim.native.get_status().target_sequence == held_sequence
+        assert sim.native.get_status().ik_failure_count == failures
+        np.testing.assert_allclose(sim.snapshot().tcp_poses['right'], before, atol=1e-8)
+        window.stop_button.click()
+        wait_for(lambda: right.isEnabled())
+        x.setValue(x.value() + .008)
+        right.click()
+        wait_for(lambda: abs(sim.snapshot().tcp_poses['right'][0, 3] - before[0, 3] - .008) < .0003)
+        assert set(sim.targets) == {'right'}
+    finally:
+        window.close()
+
+
+def test_picker_explains_an_incomplete_python(tmp_path, monkeypatch):
+    import venv
+    pytest.importorskip('PySide6')
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QMessageBox
+    from xense_motion_viewer.qt import main
+
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    monkeypatch.setenv('PYTHONPATH', str(Path(__file__).resolve().parents[1] / 'src'))
+    venv.EnvBuilder(symlinks=True, with_pip=False).create(tmp_path)
+    python = tmp_path / 'bin' / 'python'
+    app = QApplication.instance() or QApplication([])
+    messages = []
+    def read_dialog():
+        dialog = app.activeModalWidget()
+        if isinstance(dialog, QMessageBox):
+            messages.append(dialog.text())
+            dialog.accept()
+    def select_wuji():
+        picker = app.activeModalWidget()
+        combo = picker.findChild(QComboBox)
+        combo.setCurrentIndex(combo.findData('tianji-wuji'))
+        QTimer.singleShot(0, read_dialog)
+        picker.findChild(QDialogButtonBox).button(QDialogButtonBox.Open).click()
+
+    QTimer.singleShot(0, select_wuji)
+    assert main(['--no-viewer', '--tianji-python', str(python)]) == 1
+    assert len(messages) == 1 and str(python) in messages[0] and 'numpy' in messages[0]

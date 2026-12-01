@@ -2,10 +2,17 @@
 import argparse
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from .adapters.elite import _load_qt_libraries, _qt_environment
 from .adapters.tianji import MODELS
+
+
+def _application():
+    _load_qt_libraries(_qt_environment())
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
 
 
 def choose_model():
@@ -39,9 +46,8 @@ def main(argv=None):
     # Qt resolves plugins relative to the interpreter that owns the window.
     # Preserve the caller's overrides when switching to the separate SDK environment.
     caller_env = os.environ.copy()
-    _load_qt_libraries(_qt_environment())
-    from PySide6.QtWidgets import QApplication, QMessageBox
-    app = QApplication.instance() or QApplication([])
+    app = _application()
+    from PySide6.QtWidgets import QMessageBox
     model = args.model or choose_model()
     if model is None:
         return 0
@@ -64,6 +70,20 @@ def main(argv=None):
             if args.assembly:
                 options.extend(['--assembly', str(args.assembly)])
             env = dict(caller_env, PATH=os.pathsep.join((str(python.parent), caller_env.get('PATH', ''))))
+            # Keep the working picker available to explain missing basic imports
+            # or Qt platform plugins before replacing it with the other interpreter.
+            try:
+                bootstrap = subprocess.run(
+                    [str(python), '-c', 'from xense_motion_viewer.qt import _application; _application()'],
+                    env=env, capture_output=True, text=True, errors='replace', timeout=15,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f'天机环境 {python} 的 Qt 初始化超时') from exc
+            if bootstrap.returncode:
+                detail = bootstrap.stderr.strip() or f'退出码 {bootstrap.returncode}'
+                if 'Traceback (most recent call last)' in detail:
+                    detail = detail.splitlines()[-1]
+                raise RuntimeError(f'天机环境 {python} 无法启动选定机型。\n{detail[-700:]}')
             os.execve(python, [str(python), '-m', 'xense_motion_viewer.qt', *options], env)
         from .adapters.tianji_qt import run
         return run(app, model, args)

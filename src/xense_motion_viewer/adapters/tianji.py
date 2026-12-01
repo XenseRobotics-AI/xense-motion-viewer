@@ -115,6 +115,9 @@ class TianjiSimulation:
             from _tianji_roboguard_filter import make_filter
             self.native.set_command_filter(make_filter(self.station))
         self.targets = {}
+        self.release_sequence = None
+        self.acknowledged_holds = 0
+        self.acknowledged_ik_failures = 0
         self.duration = 3.0
         self.started = monotonic()
         try:
@@ -130,7 +133,9 @@ class TianjiSimulation:
         return self._capabilities
 
     def snapshot(self):
-        state = self.native.get_state()
+        return self._snapshot(self.native.get_state())
+
+    def _snapshot(self, state):
         positions = dict(zip(self._description.joint_names, state.q, strict=True))
         poses = {s: self.world_from_base[s] @ np.reshape(getattr(state, f'tcp_{s}'), (4, 4)) for s in SIDES}
         return RobotState(monotonic() - self.started, positions, tcp_poses=poses, targets=self.targets)
@@ -138,8 +143,13 @@ class TianjiSimulation:
     def submit(self, command):
         command = self._capabilities.validate(command)
         status = self.native.get_status().as_dict()
-        if status['fault_code'] or status['trajectory_active']:
-            raise RuntimeError(status['fault_message'] or '轨迹运行中，请等待完成或先停止')
+        if status['fault_code']:
+            raise RuntimeError(status['fault_message'])
+        reason = self.hold_reason(status)
+        if reason:
+            raise ValueError(reason)
+        if status['trajectory_active']:
+            raise RuntimeError('轨迹运行中，请等待完成或先停止')
         if isinstance(command, JointTarget):
             q = np.array(self.native.get_state().q).reshape(2, 7)
             if command.group == 'both':
@@ -148,8 +158,6 @@ class TianjiSimulation:
                 q[SIDES.index(command.group)] = tuple(command.positions.values())
             self._joint_trajectory(q, preflight=command.group == 'both')
         else:
-            if status['filter_latched']:
-                raise ValueError('RoboGuard 已拦停，请先停止并同步反馈')
             targets = {**self.targets, command.tcp: command.world_from_tcp}
             self._send_tcp(targets)
             self.targets = targets
@@ -170,9 +178,22 @@ class TianjiSimulation:
                 prev = end
         self.native.request_joint_trajectory(*q, self.duration)
 
-    def refresh_tcp(self):
-        if self.targets:
+    def hold_reason(self, status):
+        if status['filter_latched'] or status['filter_hold_count'] > self.acknowledged_holds:
+            return 'RoboGuard 已拦停双臂，请停止并同步反馈后提交新的安全目标'
+        if self.release_sequence is not None:
+            return '正在停止双臂，等候停稳反馈'
+        if status['ik_failure_count'] > self.acknowledged_ik_failures:
+            return 'IK 拒绝目标，双臂已保持。请停止并同步反馈后提交新目标'
+        return ''
+
+    def refresh_tcp(self, status):
+        reason = self.hold_reason(status)
+        if reason:
+            self.targets.clear()
+        elif self.targets:
             self._send_tcp(self.targets)
+        return reason
 
     def _send_tcp(self, targets):
         active = [s in targets for s in SIDES]
@@ -184,7 +205,22 @@ class TianjiSimulation:
         self.targets.clear()
         self.native.cancel()
         identity = np.eye(4).ravel()
-        self.native.submit_cartesian_targets(identity, identity, [False, False], [True, True])
+        self.release_sequence = self.native.submit_cartesian_targets(identity, identity, [False, False], [True, True])
+
+    def stopped_feedback(self, status):
+        """Wait for the planner's release and the simulator's measured position/velocity."""
+        if (self.release_sequence is None or status['consumed_sequence'] < self.release_sequence
+                or status['filter_latched'] or status['trajectory_active']):
+            return None
+        state = self.native.get_state()
+        if (not state.valid or state.as_dict()['command_target_sequence'] < self.release_sequence
+                or np.max(np.abs(state.dq)) > 1e-6
+                or not np.allclose(state.q, state.last_command_q, rtol=0, atol=1e-8)):
+            return None
+        self.release_sequence = None
+        self.acknowledged_holds = status['filter_hold_count']
+        self.acknowledged_ik_failures = status['ik_failure_count']
+        return self._snapshot(state)
 
     def close(self):
         self.targets.clear()

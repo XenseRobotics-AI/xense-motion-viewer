@@ -1,17 +1,19 @@
 """Qt inputs and feedback for a native, simulation-only Tianji controller."""
+from queue import Empty, SimpleQueue
+import sys
 from time import monotonic
 
 import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QCheckBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QTabWidget, QVBoxLayout, QWidget,
 )
 from pinocchio.rpy import matrixToRpy
 
 from ..control import JointTarget, RobotSession, TcpTarget
 from ..urdf import xyz_rpy
-from .elite import _recording
+from .elite import _LatestDisplay, _recording
 from .tianji import GROUPS, HOME, SIDES, TianjiSimulation
 
 
@@ -22,6 +24,46 @@ def _spin(low, high, decimals, step):
     field.setSingleStep(step)
     field.setKeyboardTracking(False)
     return field
+
+
+class _TianjiDisplay:
+    """Coalesce poses like Elite. Preserve every discrete control event in the recording."""
+    def __init__(self, renderer, instance_id):
+        self.renderer = renderer
+        self.instance_id = instance_id
+        self.events = SimpleQueue()
+        self.worker = _LatestDisplay(self.render, self.finish)
+
+    def write_events(self):
+        import rerun as rr
+        recording = self.renderer.recording
+        while True:
+            try:
+                at, message, values = self.events.get_nowait()
+            except Empty:
+                return
+            recording.set_time(self.renderer.timeline, duration=at)
+            components = [rr.TextLog(message)]
+            if values:
+                components.append(rr.AnyValues(**values))
+            recording.log('tianji/events', *components)
+
+    def render(self, state, visible):
+        self.write_events()
+        self.renderer.set_collision_visible(visible)
+        self.renderer.update(self.instance_id, state)
+
+    def finish(self):
+        recording = self.renderer.recording
+        try:
+            self.write_events()
+            recording.flush(timeout_sec=2)
+        except RuntimeError as exc:
+            # Rerun 0.26's viewer-owned gRPC sink closes with its window.
+            if not (str(exc).startswith('gRPC connection to rerun+') and str(exc).endswith('gracefully disconnected')):
+                raise
+        finally:
+            recording.disconnect()
 
 
 class TianjiWindow(QWidget):
@@ -91,11 +133,9 @@ class TianjiWindow(QWidget):
         stop.setObjectName('stop')
         stop.clicked.connect(self.stop_and_sync)
         buttons.addWidget(stop)
-        overlay = QCheckBox('显示硬碰撞包络')
+        self.overlay = overlay = QCheckBox('显示硬碰撞包络')
         overlay.setObjectName('overlay')
         overlay.setEnabled(renderer is not None and sim.station is not None)
-        if renderer is not None:
-            overlay.toggled.connect(renderer.set_collision_visible)
         buttons.addWidget(overlay)
         self.feedback = QLabel()
         self.feedback.setObjectName('feedback')
@@ -110,73 +150,85 @@ class TianjiWindow(QWidget):
         self.last_check = -1.
         self.last_hold = 0
         self.completed = 0
-        self.log_event(sim.protection)
-        self.sync()
+        self.synced = {}
+        self.last_hold_reason = ''
+        self.sync(self.session.snapshot())
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
+        self.display = _TianjiDisplay(renderer, sim.describe().instance_id) if renderer is not None else None
+        self.log_event(sim.protection)
         self.timer.start(33)
         self.refresh()
 
-    def sync(self):
-        state = self.session.snapshot()
+    def sync(self, state):
         for side in SIDES:
-            for field, name in zip(self.fields['joint', side], GROUPS[side], strict=True):
-                field.setValue(np.rad2deg(state.joint_positions[name]))
+            self._set_fields('joint', side, np.rad2deg([state.joint_positions[n] for n in GROUPS[side]]))
         self.sync_tcp(state)
 
     def sync_tcp(self, state):
         for side, pose in state.tcp_poses.items():
             values = np.r_[pose[:3, 3], np.rad2deg(matrixToRpy(pose[:3, :3]))]
-            for field, value in zip(self.fields['tcp', side], values, strict=True):
-                field.setValue(value)
+            self._set_fields('tcp', side, values)
+
+    def _set_fields(self, kind, side, values):
+        fields = self.fields[kind, side]
+        for field, value in zip(fields, values, strict=True):
+            field.setValue(value)
+        self.synced[kind, side] = ([field.value() for field in fields], values)
+
+    def _values(self, kind, side):
+        # Preserve measured precision for untouched fields, including TCP rotation.
+        current = np.array([f.value() for f in self.fields[kind, side]])
+        shown, measured = self.synced[kind, side]
+        return np.where(current == shown, measured, current)
 
     def stop_and_sync(self):
         self.sim.stop_motion()
-        self.sync()
-        self.message.setText('已停止，输入已同步至模拟反馈')
+        self.controls.setEnabled(False)
+        self.message.setText('正在停止双臂，等候停稳反馈')
 
     def _submit(self, kind, side):
         try:
             self.sim.duration = self.duration.value()
             if kind == 'tcp':
-                values = [f.value() for f in self.fields['tcp', side]]
+                values = self._values('tcp', side)
                 command = TcpTarget(side, xyz_rpy(values[:3], np.deg2rad(values[3:])))
             else:
                 positions = {}
                 for i, selected in enumerate(SIDES):
                     if side in (selected, 'both'):
-                        values = HOME[i] if kind == 'home' else np.deg2rad(
-                            [f.value() for f in self.fields['joint', selected]])
+                        values = HOME[i] if kind == 'home' else np.deg2rad(self._values('joint', selected))
                         positions.update(zip(GROUPS[selected], values, strict=True))
                 command = JointTarget(side, positions)
             receipt = self.inputs.submit(command)
             if kind == 'home':
-                for selected in SIDES:
-                    for field, name in zip(self.fields['joint', selected], GROUPS[selected], strict=True):
-                        field.setValue(np.rad2deg(command.positions[name]))
+                for selected, joints in zip(SIDES, HOME, strict=True):
+                    self._set_fields('joint', selected, np.rad2deg(joints))
             self.message.setText(f'已提交目标 #{receipt.sequence}')
         except (ValueError, RuntimeError) as exc:
             self.message.setText(str(exc))
             self.log_event(str(exc))
 
     def log_event(self, message, **values):
-        if self.renderer is None:
-            return
-        import rerun as rr
-        recording = self.renderer.recording
-        recording.set_time(self.renderer.timeline, duration=monotonic() - self.sim.started)
-        components = [rr.TextLog(message)]
-        if values:
-            components.append(rr.AnyValues(**values))
-        recording.log('tianji/events', *components)
+        if self.display is not None:
+            self.display.events.put((monotonic() - self.sim.started, message, values))
 
     def refresh(self):
         try:
             status = self.sim.native.get_status().as_dict()
             if status['fault_code']:
                 raise RuntimeError(status['fault_message'])
-            if not status['filter_latched']:
-                self.sim.refresh_tcp()
+            stopped = self.sim.stopped_feedback(status)
+            if stopped is not None:
+                self.sync(stopped)
+                self.message.setText('双臂已停稳，输入已同步至模拟反馈')
+            reason = self.sim.refresh_tcp(status)
+            self.controls.setEnabled(not reason)
+            if reason:
+                self.message.setText(reason)
+                if reason != self.last_hold_reason:
+                    self.log_event(reason)
+            self.last_hold_reason = reason
             state = self.session.snapshot()
             if status['trajectory_done_sequence'] != self.completed:
                 self.completed = status['trajectory_done_sequence']
@@ -209,10 +261,8 @@ class TianjiWindow(QWidget):
                     self.log_event(self.collision.text(), accepted_q_rad=status['filter_accepted_q'],
                                    trajectory=status['filter_failed_trajectory_sequence'],
                                    clearance_m=status['filter_detail_value'])
-                if status['filter_latched']:
-                    self.message.setText('运动已拦停，请停止并同步反馈后提交新目标')
-            if self.renderer is not None:
-                self.renderer.update(self.sim.describe().instance_id, state)
+            if self.display is not None:
+                self.display.worker.publish(state, self.overlay.isChecked())
         except (ValueError, RuntimeError) as exc:
             self.timer.stop()
             self.sim.close()
@@ -229,7 +279,8 @@ class TianjiWindow(QWidget):
 def run(app, model, args):
     sim = TianjiSimulation(model, assembly=args.assembly, collision_profile=args.collision_profile)
     renderer = None
-    recording = None
+    recording = window = None
+    display_error = None
     try:
         if args.save is not None or not args.no_viewer:
             from ..rerun_renderer import RerunRenderer
@@ -239,9 +290,19 @@ def run(app, model, args):
             renderer.add_robot(sim.describe())
         window = TianjiWindow(sim, renderer)
         window.show()
-        return app.exec()
+        result = app.exec()
     finally:
         sim.close()
-        if recording is not None:
-            recording.flush()
+        if window is not None and window.display:
+            worker = window.display.worker
+            if not worker.close(timeout=3):
+                display_error = '显示线程仍在退出，录制可能不完整'
+            elif worker.stats.errors:
+                display_error = worker.stats.last_error
+        elif recording is not None:
             recording.disconnect()
+    if display_error:
+        print(display_error, file=sys.stderr)
+        QMessageBox.warning(None, 'Rerun 显示或录制异常', display_error)
+        return 1
+    return result

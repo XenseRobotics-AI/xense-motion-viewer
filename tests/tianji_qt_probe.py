@@ -6,7 +6,8 @@ from importlib.metadata import version
 import sys
 import traceback
 from pathlib import Path
-from time import monotonic
+from threading import Event
+from time import monotonic, sleep
 
 import numpy as np
 from PySide6.QtCore import QTimer, Qt
@@ -40,9 +41,12 @@ def drive(directory):
             while not condition():
                 if monotonic() >= deadline:
                     raise AssertionError(f'{window.feedback.text()} / {window.message.text()}')
-                QTest.qWait(30)
+                QTest.qWait(10)
+                sleep(.001)  # Let the Python display worker run between QtTest event batches.
         def click(name):
             QTest.mouseClick(window.findChild(QPushButton, name), Qt.MouseButton.LeftButton)
+            if name == 'stop':
+                until(lambda: window.controls.isEnabled() and '输入已同步' in window.message.text())
         def degrees():
             return np.rad2deg(q()).round(4).tolist()
         try:
@@ -50,7 +54,7 @@ def drive(directory):
             overlay = window.findChild(QCheckBox, 'overlay')
             if window.renderer:
                 overlay.click()
-                assert window.renderer.collision_visible
+                until(lambda: window.renderer.collision_visible)
             evidence['protection'] = sim.protection
             evidence['native'] = {}
             for module in ('libpytianji._native', 'xense_roboguard._native', '_tianji_roboguard_filter'):
@@ -111,6 +115,12 @@ def drive(directory):
                                 'held_feedback_deg': degrees(), 'clearance_at_feedback_mm': sim.station.check(q()).clearance * 1000,
                                 'sequence': status['filter_failed_trajectory_sequence'], 'completed': status['trajectory_done_sequence']}
             window.grab().save(str(directory/'tianji-hold.png'))
+            window.fields['joint', 'right'][3].setValue(-24)
+            for button in ('submit_joint_right', 'trajectory', 'submit_joint_left', 'submit_tcp_right'):
+                assert not window.findChild(QPushButton, button).isEnabled()
+                click(button)
+            np.testing.assert_allclose(q(), accepted, atol=.0002)
+            assert sim.native.get_status().trajectory_sequence == 2
             click('stop')
             QTest.qWait(80)
             # Retreat along the same joint segment at the normal Home duration.
@@ -123,6 +133,46 @@ def drive(directory):
             until(lambda: sim.native.get_status().trajectory_done_sequence == 3)
             np.testing.assert_allclose(q()[0], retreat, atol=.002)
             evidence['recovery_deg'] = degrees()
+            for i, field in enumerate(window.fields['joint', 'left']):
+                field.setValue(np.rad2deg(before_hold[0, i]))
+            click('submit_joint_left')
+            until(lambda: sim.native.get_status().trajectory_done_sequence == 4)
+            np.testing.assert_allclose(q(), before_hold, atol=.0003)
+            evidence['restored_before_collision_deg'] = degrees()
+            # Stop a moving, safe right-side trajectory and resubmit its unedited input.
+            window.duration.setValue(1.1)
+            window.fields['joint', 'right'][3].setValue(-45)
+            click('submit_joint_right')
+            until(lambda: np.rad2deg(q()[1, 3]) < -20)
+            click('stop')
+            settled = q()
+            shown = window.fields['joint', 'right'][3].value()
+            assert abs(shown - np.rad2deg(settled[1, 3])) <= .00051
+            click('submit_joint_right')
+            until(lambda: sim.native.get_status().trajectory_done_sequence == 6)
+            np.testing.assert_allclose(q(), settled, atol=1e-8, rtol=0)
+            evidence['stopped_resubmit_max_deg'] = float(np.max(np.rad2deg(np.abs(q() - settled))))
+            if window.renderer:
+                # Hold an actual Rerun update until Qt has delivered Stop and shown settled feedback.
+                entered, release, finished = Event(), Event(), Event()
+                render = window.renderer.update
+                def stalled_render(*args):
+                    window.renderer.update = render
+                    entered.set()
+                    release.wait(2)
+                    finished.set()
+                    return render(*args)
+                window.renderer.update = stalled_render
+                try:
+                    window.fields['joint', 'right'][3].setValue(-40.)
+                    click('submit_joint_right')
+                    until(entered.is_set)
+                    QTest.qWait(80)
+                    click('stop')
+                    assert not finished.is_set()
+                    evidence['stopped_while_display_blocked'] = True
+                finally:
+                    release.set()
             print(json.dumps(evidence, ensure_ascii=False, indent=2), flush=True)
             (directory/'tianji-ui.json').write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         except Exception:
