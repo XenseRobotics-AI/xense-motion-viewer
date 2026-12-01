@@ -16,19 +16,20 @@ Elite 离线工具支持 `diagonal-07`、`diagonal-08` 两种站点，以及 RRD
 
 ## 安装
 
-需要 Python 3.12+。当前验证环境为 **CPython 3.12 / Linux x86-64**，使用与 [SDK 来源记录](vendor/libpyelite-provenance.json) 匹配的 `libpyelite` wheel，以及同源的 `xense-roboguard`。
+需要 Python 3.12+。当前验证环境为 **CPython 3.12 / Linux x86-64**，Elite 仿真使用 `libpyelite==0.1.0` 和 `xense-roboguard==0.2.0`。`pyproject.toml` 的 `elite` 可选依赖指定这两个包的版本。在本机，安装时将两个 wheel 的文件路径交给 pip，运行时 viewer 从同一个虚拟环境导入已安装的库和原生扩展。
 
-`libpyelite` 只负责规划、限幅与下发；碰撞检测、屏障与整段认证由平级的 `xense-roboguard` 提供，本仓库的 `xense_motion_viewer.collision` 负责把两者接起来。两个 wheel 都不随 Git 仓库分发，需单独取得或按来源构建；同为 `0.1.0` 的其他构建不保证兼容。在仓库根目录执行：
+`libpyelite` 提供站点模型、规划和限幅。启用碰撞检查时，viewer 用站点的 URDF、工具变换和碰撞配置创建 RoboGuard 的 `Station`，每个仿真周期把双臂候选关节步交给它校验，再用返回的关节位置更新仿真。以下命令使用本机开发目录的相对路径，其他机器请替换为各自的 wheel 路径。
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 
-# 替换为已取得的匹配 wheel 路径
-python -m pip install /path/to/libpyelite-0.1.0-cp312-cp312-linux_x86_64.whl
-python -m pip install /path/to/xense_roboguard-0.1.0-cp312-cp312-linux_x86_64.whl
+python -m pip install ../lerobot-xense/third_party/libpyelite/dist/libpyelite-0.1.0-cp312-cp312-linux_x86_64.whl
+python -m pip install ../../07_roboguard/xense-roboguard/dist/xense_roboguard-0.2.0-1-cp312-cp312-linux_x86_64.whl
 python -m pip install -e '.[elite,rerun,qt]'
 ```
+
+已有环境若安装了早期 0.2.0 wheel，请运行 `python -m pip install --force-reinstall --no-deps ../../07_roboguard/xense-roboguard/dist/xense_roboguard-0.2.0-1-cp312-cp312-linux_x86_64.whl` 切换到支持启动参数的构建。
 
 Qt 仿真、离线 Policy 和在线显示统一使用 **Rerun SDK 0.26.2**，与 xense-openpi 的 LeRobot 和 teleop 依赖保持一致。请使用同环境附带的 Viewer。
 

@@ -14,7 +14,7 @@ Repository = "https://github.com/XenseRobotics-AI/xense-motion-viewer"
 
 [project.optional-dependencies]
 rerun = ["rerun-sdk==0.26.2", "trimesh==5.1.1", "pycollada==0.9.3", "pillow>=11"]
-elite = ["libpyelite==0.1.0", "xense-roboguard==0.1.0", "PyYAML>=6"]
+elite = ["libpyelite==0.1.0", "xense-roboguard==0.2.0", "PyYAML>=6"]
 qt = ["PySide6>=6.6,<7"]
 test = ["pytest>=8"]
 
