@@ -37,6 +37,8 @@ Qt 仿真、离线 Policy 和在线显示统一使用 **Rerun SDK 0.26.2**，与
 
 ## 快速开始
 
+每次打开新终端，在仓库根目录先运行 `source .venv/bin/activate`。Qt 启动 Rerun Viewer 时会通过 `PATH` 查找同一环境的 `rerun` 可执行文件。
+
 ```sh
 # Qt 交互面板与实时 Rerun Viewer
 xmv-elite-qt --collision-profile auto
