@@ -597,6 +597,8 @@ def _add_model_arguments(parser):
     parser.add_argument('--station', choices=sorted({name for m in models for name in (m.id, m.station)}))
     parser.add_argument('--end-effector', choices=sorted({m.end_effector for m in models}),
                         help='End effector for the station; existing station names default to TacCap')
+    parser.add_argument('--hardware-test-mode', action='store_true',
+                        help='Enable RoboGuard virtual test plates in the offline station')
     parser.add_argument('--list-models', action='version',
                         version='\n'.join(f'{m.id}: {m.label}' for m in models))
 
@@ -639,10 +641,13 @@ def _simulation(args):
     collision = args.collision_profile
     if collision is None:
         collision = (settings or {}).get('native_collision_profile')
+    test_mode = getattr(args, 'hardware_test_mode', False)
     if collision in ('off', 'none', 'null'):
+        if test_mode:
+            raise ValueError('--hardware-test-mode requires collision checking; select auto or a collision profile')
         collision = None
     return GuardedStationSimulation(station, settings=settings, collision_profile=collision,
-                                     end_effector=getattr(args, 'end_effector', None))
+                                    end_effector=getattr(args, 'end_effector', None), hardware_test_mode=test_mode)
 
 
 def _open_recording_viewer(recording, port, *, prepare=None):

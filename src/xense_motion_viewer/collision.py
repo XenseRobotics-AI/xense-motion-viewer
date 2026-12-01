@@ -37,18 +37,18 @@ class GuardedStationSimulation(StationSimulation):
     """
 
     def __init__(self, station=None, initial_q=None, tool=None, settings=None,
-                 collision_profile=None, *, end_effector=None):
+                 collision_profile=None, *, end_effector=None, hardware_test_mode=False):
         super().__init__(station, initial_q, tool, settings, end_effector=end_effector)
         self.collision = None
         self.guard = None
         self.collision_error = None
         self.last_collision = None
         self._collision_layer = None
-        if collision_profile is not None:
-            self._install_collision(collision_profile)
+        if collision_profile is not None or hardware_test_mode:
+            self._install_collision("auto" if collision_profile is None else collision_profile, hardware_test_mode)
 
     # -- construction -----------------------------------------------------
-    def _install_collision(self, profile):
+    def _install_collision(self, profile, hardware_test_mode):
         root = self.assembly.root
         path = root / "collision.json" if profile == "auto" else Path(profile)
         arms = tuple(
@@ -66,6 +66,7 @@ class GuardedStationSimulation(StationSimulation):
             profile=path,
             defaults=self.assembly.viewer_joint_defaults(),
             arms=arms,
+            **({"hardware_test_mode": True} if hardware_test_mode else {}),
         )
         self.collision = self._collision_layer.collision
         self.guard = self._collision_layer.guard

@@ -79,7 +79,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Offline Elite full policy chunk + native response; no hardware')
     _add_model_arguments(parser)
     parser.add_argument('--recipe', type=Path)
-    parser.add_argument('--collision-profile', default='auto')
+    parser.add_argument('--collision-profile')
     parser.add_argument('--save', type=Path)
     parser.add_argument('--kind', choices=['tcp', 'joint'], default='tcp')
     parser.add_argument('--source', choices=['recorded', 'synthetic'],
@@ -105,6 +105,8 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=9877)
     parser.add_argument('--telemetry', action='store_true', help='Optional text panel beside the one shared 3D scene')
     args = parser.parse_args(argv)
+    if args.collision_profile is None and not args.hardware_test_mode:
+        args.collision_profile = 'auto'  # Ordinary policy playback uses the station profile by default.
     if ((args.steps is not None and args.steps < 2) or args.queue_capacity < 1
             or (args.duration is not None and (not np.isfinite(args.duration) or args.duration <= 0))):
         parser.error('--steps must be >=2; --queue-capacity and --duration must be positive')

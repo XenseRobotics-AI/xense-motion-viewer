@@ -47,6 +47,14 @@ xmv-elite-policy
 
 Qt 提交运动目标，由原生仿真按速度、加速度与碰撞约束推进。Joint / IK / Follow 页的夹爪输入同步，0% 为闭合、100% 为张开，实际开度单独显示。碰撞包络开关只改变显示；`--collision-profile off` 才会关闭碰撞检查。
 
+在 08 TacCap 上用原配方启动离线测试板：
+
+```sh
+xmv-elite-qt --recipe ../lerobot-xense/recipes/teleop/bi_elite_cs66_rt/diagonal-08-taccap.yaml --hardware-test-mode
+```
+
+`--hardware-test-mode` 使用所选站点的 `collision.json`，也支持配方或 `--collision-profile` 指定的文件。RoboGuard 在首次碰撞检查时按双臂的起始关节角与 TCP 放置测试板。点击“显示碰撞包络”可查看两块板。更换起点后重新建站可重新放置测试板。
+
 **Follow · 虚拟手柄** 仅用于 Qt 离线仿真，提供左右臂独立输入球。左键拖动位置，滚轮调整第三轴，右键拖动旋转；按住 Q/E 可在平移时同时旋转。球代表输入设备，不附着在末端，反馈不会把它拉回。松手保留最后目标，重新抓取时从当前仿真 TCP 建立相对基准。FK/IK 与 Follow 的输入互斥，切页本身不取消 SDK 已接受的目标。
 
 Follow 支持从 home 录制、JSON 输入与逐周期反馈保存、按原始控制周期回放，以及 diagonal-08 的“下压＋旋转＋保持＋撤回”离线场景。Rerun 用橙色球显示目标、绿色点显示仿真 TCP。页面显示实际加载的 native `.so` 路径和 SHA256；同为 `libpyelite==0.1.0` 不代表同一构建。详见 [Follow 操作与对照测试](docs/follow.md)。
