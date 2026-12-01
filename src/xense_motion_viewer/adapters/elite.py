@@ -11,9 +11,9 @@ from time import perf_counter
 
 import numpy as np
 
-from ..contracts import AttachedMesh, RobotDescription, RobotState, ToolFrame
+from ..collision_geometry import collision_meshes
+from ..contracts import RobotDescription, RobotState, ToolFrame
 from ..control import ControlCapabilities, JointControl, JointTarget, RobotSession, TcpControl, TcpTarget
-from ..urdf import xyz_rpy
 from ..rerun_compat import connect_viewer
 
 
@@ -34,27 +34,7 @@ class EliteStationAdapter:
                        if j.attrib['type'] != 'fixed' and j.find('mimic') is None}
         defaults = {n: v for n, v in simulation.assembly.viewer_joint_defaults().items()
                     if n in independent and n not in self.grippers.specs}
-        meshes = []
-        if simulation.collision is not None:
-            import trimesh
-            for shape in simulation.collision.shapes:
-                kind = shape['type']
-                if kind == 'box':
-                    mesh = trimesh.creation.box(extents=shape['size'])
-                elif kind == 'convex':
-                    mesh = trimesh.Trimesh(vertices=shape['vertices'], faces=shape['faces'], process=False)
-                elif kind == 'cylinder':
-                    mesh = trimesh.creation.cylinder(radius=shape['radius'], height=shape['length'], sections=24)
-                elif kind == 'capsule':
-                    mesh = trimesh.creation.capsule(radius=shape['radius'], height=shape['length'], count=[16, 24])
-                    # Center from actual bounds: Trimesh's capsule docstring and
-                    # implementation disagree about the origin in 5.1.1.
-                    mesh.apply_translation([0, 0, -float(mesh.bounds[:, 2].mean())])
-                else:
-                    raise ValueError(f'Unsupported Elite collision shape: {kind}')
-                rgba = (1, 0.6, 0, 0.25) if shape['group'] == 'environment' else (0.15, 0.65, 0.6, 0.3)
-                meshes.append(AttachedMesh(shape['name'], shape['frame'], mesh.vertices, mesh.faces,
-                    xyz_rpy(shape['xyz'], shape['rpy']), rgba))
+        meshes = collision_meshes(simulation.collision.shapes) if simulation.collision is not None else ()
         self._description = RobotDescription(
             instance_id, simulation.urdf_path, names + tuple(self.grippers.specs), joint_defaults=defaults,
             tool_frames={side: ToolFrame(f'{side}_tool0', arm.tool) for side, arm in simulation.arms.items()},
@@ -684,12 +664,12 @@ def _open_recording_viewer(recording, port, *, prepare=None):
             time.sleep(.05)
 
 
-def _recording(path, *, viewer_port=None):
+def _recording(path, *, viewer_port=None, application_id='xense-motion-viewer-elite'):
     import rerun as rr
     rr.set_strict_mode(True)
     # SDK default microbatch tick is 200ms, visible as drag latency even when
     # Python logging is fast. Match the Elite display's 30Hz delivery cadence.
-    recording = rr.RecordingStream('xense-motion-viewer-elite',
+    recording = rr.RecordingStream(application_id,
                                    batcher_config=rr.ChunkBatcherConfig(flush_tick=.033))
     sinks = []
     if path is not None:

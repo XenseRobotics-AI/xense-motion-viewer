@@ -1,9 +1,10 @@
 # xense-motion-viewer
 
-机器人运动工作台，支持真实 policy/SDK 状态的只读显示，以及 Elite CS66 离线仿真和 Qt 控制。
+机器人运动工作台，支持真实 policy/SDK 状态的只读显示，以及 Elite CS66 和天机 M6-40 的离线仿真与 Qt 控制。
 
 当前维护以下使用路径：
 
+- **天机 + Qt** 支持从机型选择器打开 Wuji Hand 2、TacCap 或裸法兰双臂。Wuji 工位使用原生 RoboGuard 过滤器对关节、TCP 和双臂轨迹实施碰撞约束。启动命令与离线验收见 [天机仿真](docs/tianji.md)。
 - **Elite + Qt**：交互设置双臂关节、TCP 位姿与夹爪开度，查看仿真运动和碰撞包络。
 - **Elite + Policy**：播放采集动作或手写参考，在同一 3D 视图中对比目标与仿真反馈。
 - **真实 Policy + SDK 状态**：接收未来 TCP 参考与真实关节/TCP 状态，显示机器人、已走轨迹与当前点。
