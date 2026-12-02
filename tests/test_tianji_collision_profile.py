@@ -59,6 +59,23 @@ def test_wrist_jog_and_fold_match_source_meshes(station, arm, suffix):
     assert {name.split('/')[0] for name in collision.pair} == {f'Link5_{suffix}', f'Link7_{suffix}'}
 
 
+@pytest.mark.parametrize(('arm', 'j6', 'j7', 'threshold'), [
+    # Both still clear the 0.5 mm self margin. A hull spanning the fork seat
+    # used to claim contact on the left, just 1 µm from the configured limit.
+    (0, -50, 48, .0005),
+    # Across the fork tip this pose also clears the 1 mm QP buffer.
+    (1, -17, 72, .0015),
+])
+def test_wrist_clearance_at_fork_edges(station, arm, j6, j7, threshold):
+    q = HOME.copy()
+    q[arm, 5:] = np.deg2rad([j6, j7])
+    result = station.check(q)
+    assert result.safe and result.minimum_distance > threshold
+    suffix = ('L', 'R')[arm]
+    assert {name.split('/')[0] for name in result.pair} == {f'Link5_{suffix}', f'Link7_{suffix}'}
+    assert wrist_mesh_distance(station, q, suffix) >= result.minimum_distance
+
+
 @pytest.mark.parametrize(('edits', 'links'), [
     ([(0, 0, 110)], {'l_wrist', 'worktable_link'}),
     ([(0, 1, -105)], {'Link4_L', 'q235_base_link'}),
