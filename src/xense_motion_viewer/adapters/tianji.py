@@ -119,9 +119,18 @@ class TianjiSimulation:
         self.acknowledged_holds = 0
         self.acknowledged_ik_failures = 0
         self.duration = 3.0
-        self.started = monotonic()
         try:
             self.native.start()
+            # LeRobot's reset_to_initial_position is the configured bilateral Home.
+            # The native simulator starts at zero. Finish its checked Home before
+            # any Qt editor, Follow anchor or Rerun frame can sample the station.
+            self._joint_trajectory(HOME, preflight=True)
+            if not self.native.wait_for_trajectory(10):
+                raise RuntimeError('天机仿真未到达双臂初始姿态')
+            measured = np.asarray(self.native.get_state().q).reshape(2, 7)
+            if not np.allclose(measured, HOME, atol=2e-4, rtol=0):
+                raise RuntimeError('天机双臂初始姿态与模拟反馈不一致')
+            self.started = monotonic()
         except Exception:
             self.native.stop()
             raise

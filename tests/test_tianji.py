@@ -21,8 +21,10 @@ from xense_motion_viewer.urdf import URDFModel
 def test_feedback_in_station_frame_and_named_joint_order(model):
     sim = TianjiSimulation(model)
     try:
-        left = np.deg2rad([3, -4, 5, -12, 2, 1, -2])
-        right = np.deg2rad([-2, 3, -4, -10, -2, -1, 3])
+        # TianjiArmConfig.left/right_home_joint_position_rad in LeRobot, in A/B order.
+        home = np.array([[90, -60, -90, -90, 60, 0, 0], [-90, -60, 90, -90, -60, 0, 0]])
+        np.testing.assert_allclose(np.rad2deg(sim.native.get_state().q).reshape(2, 7), home, atol=.01)
+        left, right = np.deg2rad(home + [[-1, 2, 1, 2, -2, 1, -2], [2, 1, -1, 1, 2, -1, 1]])
         names = GROUPS['left'] + GROUPS['right']
         sim.duration = .4
         # Reverse the map order to exercise the public named-input boundary.
@@ -83,38 +85,31 @@ def test_production_qt_motion_and_collision(tmp_path, record):
 def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
     pytest.importorskip('PySide6')
     from PySide6.QtWidgets import QApplication, QPushButton
-    from xense_motion_viewer.adapters.tianji_qt import TianjiWindow
+    from xense_motion_viewer.adapters.tianji_qt import TianjiControls
 
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
     app = QApplication.instance() or QApplication([])
     sim = TianjiSimulation('tianji-bare')
-    window = TianjiWindow(sim)
+    controls = TianjiControls(sim, xyz_range=3.)
+    window = controls.window
     window.show()
     def wait_for(condition):
         deadline = monotonic() + 4
         while not condition():
-            assert monotonic() < deadline, window.message.text()
+            assert monotonic() < deadline, window.receipt_status.text()
             app.processEvents()
             sleep(.005)
 
     try:
-        window.duration.setValue(.8)
-        for side, j4 in zip(SIDES, [-25, -20], strict=True):
-            window.fields['joint', side][3].setValue(j4)
-        window.findChild(QPushButton, 'trajectory').click()
-        wait_for(lambda: sim.native.get_status().trajectory_done_sequence == 1)
-        window.stop_button.click()
-        wait_for(lambda: window.controls.isEnabled())
-        window.controls.setCurrentIndex(1)
-        window.fields['tcp', 'left'][0].setValue(2.5)
-        window.findChild(QPushButton, 'submit_tcp_left').click()
-        wait_for(lambda: 'IK 拒绝' in window.message.text())
+        window.tabs.setCurrentIndex(1)
+        window.left_pose.controls['x'].spin.setValue(2.5)
+        wait_for(lambda: 'IK 拒绝' in window.receipt_status.text())
         before = sim.snapshot().tcp_poses['right']
         failures = sim.native.get_status().ik_failure_count
         held_sequence = sim.native.get_status().target_sequence
-        x = window.fields['tcp', 'right'][0]
+        x = window.right_pose.controls['x'].spin
         x.setValue(x.value() + .008)
-        right = window.findChild(QPushButton, 'submit_tcp_right')
+        right = window.findChild(QPushButton, 'ik_right')
         right.click()
         for _ in range(15):
             app.processEvents()
@@ -123,7 +118,7 @@ def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
         assert sim.native.get_status().target_sequence == held_sequence
         assert sim.native.get_status().ik_failure_count == failures
         np.testing.assert_allclose(sim.snapshot().tcp_poses['right'], before, atol=1e-8)
-        window.stop_button.click()
+        window.sync_button.click()
         wait_for(lambda: right.isEnabled())
         x.setValue(x.value() + .008)
         right.click()

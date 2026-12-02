@@ -4,35 +4,35 @@ import sys
 from time import monotonic
 
 import numpy as np
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-    QTabWidget, QVBoxLayout, QWidget,
-)
-from pinocchio.rpy import matrixToRpy
+from PySide6.QtWidgets import QDoubleSpinBox, QLabel, QMessageBox
+from libpyelite.sim import pose_to_xyz_rpy
 
 from ..control import JointTarget, RobotSession, TcpTarget
+from ..follow import FollowInput, QtInputRoutes
+from ..station_window import StationWindow
 from ..urdf import xyz_rpy
-from .elite import _LatestDisplay, _recording
+from .elite import _LatestDisplay, _open_recording_viewer, _recording
+from .elite_follow import VirtualHandsPage
 from .tianji import GROUPS, HOME, SIDES, TianjiSimulation
-
-
-def _spin(low, high, decimals, step):
-    field = QDoubleSpinBox()
-    field.setDecimals(decimals)
-    field.setRange(low, high)
-    field.setSingleStep(step)
-    field.setKeyboardTracking(False)
-    return field
 
 
 class _TianjiDisplay:
     """Coalesce poses like Elite. Preserve every discrete control event in the recording."""
-    def __init__(self, renderer, instance_id):
+    def __init__(self, renderer, instance_id, port, hz):
         self.renderer = renderer
         self.instance_id = instance_id
         self.events = SimpleQueue()
-        self.worker = _LatestDisplay(self.render, self.finish)
+        self.port = port
+        self.worker = _LatestDisplay(self.render, self.finish, hz=hz, open_callback=self.reopen)
+
+    def reopen(self, state, visible):
+        def keyframe():
+            self.renderer.refresh_static(self.instance_id)
+            self.renderer._last_poses.clear()
+            self.renderer._frames[self.instance_id].clear()
+            self.renderer.set_collision_visible(visible, force=True)
+            self.renderer.update(self.instance_id, state)
+        return _open_recording_viewer(self.renderer.recording, self.port, prepare=keyframe)
 
     def write_events(self):
         import rerun as rr
@@ -66,220 +66,209 @@ class _TianjiDisplay:
             recording.disconnect()
 
 
-class TianjiWindow(QWidget):
-    def __init__(self, sim, renderer=None):
-        super().__init__()
-        self.sim = sim
-        self.renderer = renderer
-        self.session = RobotSession(sim)
-        self.inputs = self.session.activate('qt')
-        self.setWindowTitle(f'{sim.label} · 离线仿真')
-        layout = QVBoxLayout(self)
-        protection = QLabel(sim.protection)
-        protection.setObjectName('protection')
-        protection.setStyleSheet('font-weight: bold; color: ' + ('#247357' if sim.station else '#a24b13'))
-        layout.addWidget(protection)
-        self.controls = tabs = QTabWidget()
-        layout.addWidget(tabs)
-        self.fields = {}
-        for kind, tab, rows in (
-            ('joint', '关节 / 轨迹', [f'J{i} (°)' for i in range(1, 8)]),
-            ('tcp', '工位坐标 TCP', ['X (m)', 'Y (m)', 'Z (m)', 'Roll (°)', 'Pitch (°)', 'Yaw (°)']),
-        ):
-            page = QWidget()
-            grid = QGridLayout(page)
-            tabs.addTab(page, tab)
-            for row, label in enumerate(rows, 1):
-                grid.addWidget(QLabel(label), row, 0)
-            for col, side in enumerate(SIDES, 1):
-                grid.addWidget(QLabel('左臂 A 目标' if side == 'left' else '右臂 B 目标'), 0, col)
-                fields = []
-                for i in range(len(rows)):
-                    if kind == 'joint':
-                        limits = self.session.capabilities.joints[GROUPS[side][i]]
-                        # Round the editable degree limits inward to stay within the URDF radians.
-                        low = np.ceil(np.rad2deg(limits.lower) * 1000) / 1000
-                        high = np.floor(np.rad2deg(limits.upper) * 1000) / 1000
-                        field = _spin(low, high, 3, 1.)
-                    elif i < 3:
-                        field = _spin(-3., 3., 5, .001)
-                    else:
-                        field = _spin(-180., 180., 3, 1.)
-                    field.setObjectName(f'{kind}_{side}_{i + 1}')
-                    grid.addWidget(field, i + 1, col)
-                    fields.append(field)
-                self.fields[kind, side] = fields
-                button = QPushButton('提交关节目标' if kind == 'joint' else '跟踪 TCP 目标')
-                button.setObjectName(f'submit_{kind}_{side}')
-                button.clicked.connect(lambda checked=False, k=kind, s=side: self._submit(k, s))
-                grid.addWidget(button, len(rows) + 1, col)
-            if kind == 'joint':
-                self.duration = _spin(.1, 60., 2, .25)
-                self.duration.setSuffix(' s')
-                self.duration.setValue(sim.duration)
-                grid.addWidget(QLabel('请求时长'), 9, 0)
-                grid.addWidget(self.duration, 9, 1, 1, 2)
-                both = QPushButton('运行双臂轨迹')
-                both.setObjectName('trajectory')
-                both.clicked.connect(lambda: self._submit('joint', 'both'))
-                grid.addWidget(both, 10, 1)
-                home = QPushButton('双臂回 Home')
-                home.clicked.connect(lambda: self._submit('home', 'both'))
-                grid.addWidget(home, 10, 2)
+class TianjiControls:
+    """Bind native trajectories, holds and measured feedback to the common station controls."""
 
-        buttons = QHBoxLayout()
-        layout.addLayout(buttons)
-        self.stop_button = stop = QPushButton('停止并同步反馈')
-        stop.setObjectName('stop')
-        stop.clicked.connect(self.stop_and_sync)
-        buttons.addWidget(stop)
-        self.overlay = overlay = QCheckBox('显示硬碰撞包络')
-        overlay.setObjectName('overlay')
-        overlay.setEnabled(renderer is not None and sim.station is not None)
-        buttons.addWidget(overlay)
-        self.feedback = QLabel()
-        self.feedback.setObjectName('feedback')
-        self.clearance = QLabel()
-        self.collision = QLabel()
-        self.collision.setObjectName('collision')
-        self.message = QLabel()
-        for widget in (self.feedback, self.clearance, self.collision, self.message):
-            widget.setWordWrap(True)
-            layout.addWidget(widget)
-        self.resize(680, 640)
-        self.last_check = -1.
-        self.last_hold = 0
-        self.completed = 0
+    def __init__(self, sim, display=None, *, xyz_range=.3):
+        self.sim = sim
+        self.display = display
+        self.session = RobotSession(sim)
+        self.routes = QtInputRoutes(self.session)
+        self.state = sim.snapshot()
+        limits = self.session.capabilities.joints
+        bounds = {s: [(limits[n].lower, limits[n].upper) for n in GROUPS[s]] for s in SIDES}
+        self.window = w = StationWindow(sim.label, sim.describe().urdf_path, sim.protection, GROUPS, bounds,
+                                        self.state.tcp_poses, xyz_range=xyz_range)
+        w.runtime, w.session = self, self.session
+        self.duration = QDoubleSpinBox()
+        self.duration.setRange(.1, 60.)
+        self.duration.setValue(sim.duration)
+        self.duration.setSuffix(' s')
+        w.fk_buttons.addWidget(QLabel('轨迹时长'))
+        w.fk_buttons.addWidget(self.duration)
+        w.sync_button.setText('停止并同步反馈')
+        w.home_button.setText('Reset to home · 双臂回启动姿态')
+        self.pending_joints = {}
         self.synced = {}
-        self.last_hold_reason = ''
-        self.sync(self.session.snapshot())
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
-        self.display = _TianjiDisplay(renderer, sim.describe().instance_id) if renderer is not None else None
+        self.follow = FollowInput(self.routes.follow, lambda side: sim.snapshot().tcp_poses[side], period=.01)
+        self.panel = VirtualHandsPage(self.follow, self.routes.follow, w.receipt_status.setText)
+        self.follow_index = w.tabs.addTab(self.panel, 'Follow · 虚拟手柄')
+        w.follow_panel = self.panel
+        w.tabs.currentChanged.connect(self.select_tab)
+        w.joint_edit.connect(self.edit_joints)
+        w.joint_apply.connect(self.apply_joints)
+        w.tcp_apply.connect(self.apply_tcp)
+        w.synchronize.connect(self.stop)
+        w.home_requested.connect(self.home)
+        w.closing.connect(self.close)
+        w.open_viewer.setEnabled(display is not None and getattr(display.renderer.recording, '_xmv_server', None) is not None)
+        if display:
+            w.open_viewer.clicked.connect(lambda: display.worker.publish(self.state, w.collision_toggle.isChecked(),
+                                                                         open_viewer=True))
+        w.collision_toggle.setEnabled(bool(display and sim.station))
+        self.completed = sim.native.get_status().trajectory_done_sequence
+        self.last_hold = 0
+        self.collision = self.clearance = self.last_reason = ''
+        self.last_check = -1.
         self.log_event(sim.protection)
-        self.timer.start(33)
+        self.sync(self.state)
+        w.render_timer.timeout.connect(self.refresh)
+        w.render_timer.start(10)
         self.refresh()
 
     def sync(self, state):
+        joints = {s: np.array([state.joint_positions[n] for n in GROUPS[s]]) for s in SIDES}
+        self.window.sync_controls(joints, state.tcp_poses)
         for side in SIDES:
-            self._set_fields('joint', side, np.rad2deg([state.joint_positions[n] for n in GROUPS[side]]))
-        self.sync_tcp(state)
+            self.synced['joint', side] = (self.window.joints[side].q(), joints[side])
+            self.synced['tcp', side] = (self.window.poses[side].values(), pose_to_xyz_rpy(state.tcp_poses[side]))
 
-    def sync_tcp(self, state):
-        for side, pose in state.tcp_poses.items():
-            values = np.r_[pose[:3, 3], np.rad2deg(matrixToRpy(pose[:3, :3]))]
-            self._set_fields('tcp', side, values)
+    def select_tab(self, index):
+        self.pending_joints.clear()
+        selected = index == self.follow_index
+        self.routes.select('follow' if selected else 'qt')
+        self.panel.set_active(selected)
 
-    def _set_fields(self, kind, side, values):
-        fields = self.fields[kind, side]
-        for field, value in zip(fields, values, strict=True):
-            field.setValue(value)
-        self.synced[kind, side] = ([field.value() for field in fields], values)
-
-    def _values(self, kind, side):
-        # Preserve measured precision for untouched fields, including TCP rotation.
-        current = np.array([f.value() for f in self.fields[kind, side]])
-        shown, measured = self.synced[kind, side]
-        return np.where(current == shown, measured, current)
-
-    def stop_and_sync(self):
+    def stop(self):
+        self.pending_joints.clear()
+        self.follow.reset()
         self.sim.stop_motion()
-        self.controls.setEnabled(False)
-        self.message.setText('正在停止双臂，等候停稳反馈')
+        self.window.tabs.setEnabled(False)
+        self.window.home_button.setEnabled(False)
+        self.window.receipt_status.setText('正在停止双臂，等候停稳反馈')
 
-    def _submit(self, kind, side):
+    def home(self):
+        self.pending_joints.clear()
+        self.submit(JointTarget('both', dict(zip(GROUPS['left'] + GROUPS['right'], HOME.ravel(), strict=True))),
+                    self.routes.lease)
+
+    def values(self, kind, side):
+        shown, exact = self.synced[kind, side]
+        current = self.window.joints[side].q() if kind == 'joint' else self.window.poses[side].values()
+        return np.where(current == shown, exact, current)
+
+    def edit_joints(self, side):
+        # Keep the newest drag for each arm. Stop, a mode change or a hold discards pending inputs.
+        status = self.sim.native.get_status().as_dict()
+        if status['trajectory_active'] and not self.sim.hold_reason(status) and self.routes.legacy.active:
+            self.pending_joints[side] = self.values('joint', side)
+            self.window.receipt_status.setText('轨迹运行中，已保留最新滑条目标')
+        else:
+            self.apply_joints(side)
+
+    def apply_joints(self, side):
+        selected = SIDES if side == 'both' else (side,)
+        self.pending_joints.clear()
+        self.send_joints({s: self.values('joint', s) for s in selected})
+
+    def send_joints(self, arms):
+        positions = {n: q for s, values in arms.items() for n, q in zip(GROUPS[s], values, strict=True)}
+        self.submit(JointTarget('both' if len(arms) == 2 else next(iter(arms)), positions), self.routes.legacy)
+
+    def apply_tcp(self, side):
+        for s in SIDES if side == 'both' else (side,):
+            values = self.values('tcp', s)
+            if not self.submit(TcpTarget(s, xyz_rpy(values[:3], values[3:])), self.routes.legacy):
+                break
+
+    def submit(self, command, inputs):
         try:
             self.sim.duration = self.duration.value()
-            if kind == 'tcp':
-                values = self._values('tcp', side)
-                command = TcpTarget(side, xyz_rpy(values[:3], np.deg2rad(values[3:])))
-            else:
-                positions = {}
-                for i, selected in enumerate(SIDES):
-                    if side in (selected, 'both'):
-                        values = HOME[i] if kind == 'home' else np.deg2rad(self._values('joint', selected))
-                        positions.update(zip(GROUPS[selected], values, strict=True))
-                command = JointTarget(side, positions)
-            receipt = self.inputs.submit(command)
-            if kind == 'home':
-                for selected, joints in zip(SIDES, HOME, strict=True):
-                    self._set_fields('joint', selected, np.rad2deg(joints))
-            self.message.setText(f'已提交目标 #{receipt.sequence}')
-        except (ValueError, RuntimeError) as exc:
-            self.message.setText(str(exc))
+            receipt = inputs.submit(command)
+        except (RuntimeError, ValueError) as exc:
+            self.window.receipt_status.setText(str(exc))
             self.log_event(str(exc))
+            return False
+        self.window.receipt_status.setText(f'已提交目标 #{receipt.sequence}')
+        return True
 
     def log_event(self, message, **values):
-        if self.display is not None:
+        if self.display:
             self.display.events.put((monotonic() - self.sim.started, message, values))
 
     def refresh(self):
+        w, sim = self.window, self.sim
         try:
-            status = self.sim.native.get_status().as_dict()
+            status = sim.native.get_status().as_dict()
             if status['fault_code']:
                 raise RuntimeError(status['fault_message'])
-            stopped = self.sim.stopped_feedback(status)
-            if stopped is not None:
-                self.sync(stopped)
-                self.message.setText('双臂已停稳，输入已同步至模拟反馈')
-            reason = self.sim.refresh_tcp(status)
-            self.controls.setEnabled(not reason)
+            stopped = sim.stopped_feedback(status)
+            self.state = state = stopped or sim.snapshot()
+            reason = sim.refresh_tcp(status)
             if reason:
-                self.message.setText(reason)
-                if reason != self.last_hold_reason:
+                self.pending_joints.clear()
+                if reason != self.last_reason:
+                    self.follow.reset()
                     self.log_event(reason)
-            self.last_hold_reason = reason
-            state = self.session.snapshot()
-            if status['trajectory_done_sequence'] != self.completed:
+                w.receipt_status.setText(reason)
+            elif stopped is not None:
+                self.sync(stopped)
+                w.receipt_status.setText('双臂已停稳，输入已同步至模拟反馈')
+            elif not status['trajectory_active'] and self.pending_joints:
+                pending, self.pending_joints = self.pending_joints, {}
+                self.send_joints(pending)
+            elif self.follow.active and not status['trajectory_active']:
+                try:
+                    self.follow.before_step()
+                except (RuntimeError, ValueError) as exc:
+                    self.panel.error(exc)
+                    self.follow.clear_gestures()
+                self.follow.after_step()
+            w.tabs.setEnabled(not reason)
+            w.home_button.setEnabled(not reason)
+            self.last_reason = reason
+            if self.completed != status['trajectory_done_sequence']:
                 self.completed = status['trajectory_done_sequence']
-                if not self.sim.targets:
-                    self.sync_tcp(state)
-            q = np.array([state.joint_positions[n] for n in self.sim.describe().joint_names]).reshape(2, 7)
-            lines = []
-            for i, s in enumerate(SIDES):
-                joints = '  '.join(f'{v:.2f}' for v in np.rad2deg(q[i]))
-                xyz = '  '.join(f'{v:.4f}' for v in state.tcp_poses[s][:3, 3])
-                lines.append(f'{s}   J1–J7 (°)   {joints}     TCP (m)   {xyz}')
-            lines.append(f"SDK {status['mode']}    轨迹完成序号 {status['trajectory_done_sequence']}    "
-                         f"IK 成功 / 拒绝 {status['ik_success_count']} / {status['ik_failure_count']}")
-            self.feedback.setText('\n'.join(lines))
-            if self.sim.station is not None:
-                if monotonic() - self.last_check >= .2:
-                    hit = self.sim.station.check(q, cutoff=self.sim.station.collision.detection_distance)
-                    closest = '检测带内无物体对' if hit.pair is None else (
-                        f"{' ↔ '.join(hit.pair)} · 净余量 {hit.clearance * 1000:.3f} mm")
-                    self.clearance.setText('当前姿态 · ' + closest)
-                    self.last_check = monotonic()
-                if status['filter_hold_count'] > self.last_hold:
-                    self.last_hold = status['filter_hold_count']
-                    collision = self.sim.station.collision
-                    index = status['filter_detail_index']
-                    pair = (' ↔ '.join(collision.shapes[i]['name'] for i in collision.pairs[index])
-                            if 0 <= index < len(collision.pairs) else '未返回物体对')
-                    self.collision.setText(f"上次 RoboGuard 拦停 #{self.last_hold} · {pair} · "
-                                           f"净余量 {status['filter_detail_value'] * 1000:.3f} mm")
-                    self.log_event(self.collision.text(), accepted_q_rad=status['filter_accepted_q'],
-                                   trajectory=status['filter_failed_trajectory_sequence'],
-                                   clearance_m=status['filter_detail_value'])
-            if self.display is not None:
-                self.display.worker.publish(state, self.overlay.isChecked())
-        except (ValueError, RuntimeError) as exc:
-            self.timer.stop()
-            self.sim.close()
-            self.controls.setEnabled(False)
-            self.stop_button.setEnabled(False)
-            self.message.setText(f'仿真已停止，请重新启动 · {exc}')
+                if not self.pending_joints and not sim.targets and not sim.native.get_status().trajectory_active:
+                    self.sync(state)
+            q = np.array([state.joint_positions[n] for n in sim.describe().joint_names]).reshape(2, 7)
+            if sim.station:
+                self.update_collision(q, status)
+                if reason and status['filter_latched'] and self.collision:
+                    w.receipt_status.setText(f'{reason}\n{self.collision}')
+            feedback = '\n'.join(s + ' J1–J7 [deg] ' + np.array2string(np.rad2deg(row), precision=2)
+                                 for s, row in zip(SIDES, q, strict=True))
+            w.fk_status.setText(f"{feedback}\n轨迹完成序号 {self.completed}  {self.clearance}\n{self.collision}")
+            tcp = '\n'.join(s + ' TCP [m] ' + np.array2string(state.tcp_poses[s][:3, 3], precision=4) for s in SIDES)
+            w.ik_status.setText(f"{tcp}\nIK 成功 / 拒绝 {status['ik_success_count']} / {status['ik_failure_count']}  "
+                                f"{self.clearance}\n{self.collision}")
+            if w.tabs.currentIndex() == self.follow_index:
+                self.panel.show_feedback(state.tcp_poses, state.targets, {})
+            if self.display:
+                self.display.worker.publish(state, w.collision_toggle.isChecked())
+        except (RuntimeError, ValueError) as exc:
+            w.render_timer.stop()
+            sim.close()
+            w.tabs.setEnabled(False)
+            w.home_button.setEnabled(False)
+            w.sync_button.setEnabled(False)
+            w.receipt_status.setText(f'仿真已停止，请重新启动 · {exc}')
 
-    def closeEvent(self, event):
-        self.timer.stop()
+    def update_collision(self, q, status):
+        station = self.sim.station
+        if monotonic() - self.last_check >= .2:
+            hit = station.check(q, cutoff=station.collision.detection_distance)
+            self.clearance = ('当前姿态 · 检测带内无物体对' if hit.pair is None else
+                              f"当前姿态 · {' ↔ '.join(hit.pair)} · 净余量 {hit.clearance * 1000:.3f} mm")
+            self.last_check = monotonic()
+        if status['filter_hold_count'] > self.last_hold:
+            self.last_hold = status['filter_hold_count']
+            index = status['filter_detail_index']
+            profile = station.collision
+            pair = (' ↔ '.join(profile.shapes[i]['name'] for i in profile.pairs[index])
+                    if 0 <= index < len(profile.pairs) else '未返回物体对')
+            self.collision = f"上次 RoboGuard 拦停 #{self.last_hold} · {pair} · 净余量 {status['filter_detail_value']*1000:.3f} mm"
+            self.log_event(self.collision, accepted_q_rad=status['filter_accepted_q'],
+                           trajectory=status['filter_failed_trajectory_sequence'], clearance_m=status['filter_detail_value'])
+
+    def close(self):
+        self.routes.close()
         self.sim.close()
-        super().closeEvent(event)
 
 
 def run(app, model, args):
     sim = TianjiSimulation(model, assembly=args.assembly, collision_profile=args.collision_profile)
-    renderer = None
-    recording = window = None
+    recording = display = None
     display_error = None
     try:
         if args.save is not None or not args.no_viewer:
@@ -288,17 +277,21 @@ def run(app, model, args):
                                    application_id='xense-motion-viewer-tianji')
             renderer = RerunRenderer(recording, timeline='sandbox_elapsed', compact=True, tcp_markers=True)
             renderer.add_robot(sim.describe())
-        window = TianjiWindow(sim, renderer)
-        window.show()
-        result = app.exec()
+            display = _TianjiDisplay(renderer, sim.describe().instance_id, args.port, args.display_hz)
+        controls = TianjiControls(sim, display, xyz_range=args.xyz_range)
+        if args.no_show:
+            controls.window.close()
+            result = 0
+        else:
+            controls.window.show()
+            result = app.exec()
     finally:
         sim.close()
-        if window is not None and window.display:
-            worker = window.display.worker
-            if not worker.close(timeout=3):
+        if display:
+            if not display.worker.close(timeout=3):
                 display_error = '显示线程仍在退出，录制可能不完整'
-            elif worker.stats.errors:
-                display_error = worker.stats.last_error
+            elif display.worker.stats.errors:
+                display_error = display.worker.stats.last_error
         elif recording is not None:
             recording.disconnect()
     if display_error:

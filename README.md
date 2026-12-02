@@ -4,7 +4,7 @@
 
 当前维护以下使用路径：
 
-- **天机 + Qt** 支持从机型选择器打开 Wuji Hand 2、TacCap 或裸法兰双臂。Wuji 工位使用原生 RoboGuard 过滤器对关节、TCP 和双臂轨迹实施碰撞约束。启动命令与离线验收见 [天机仿真](docs/tianji.md)。
+- **天机 + Qt** 在原 Viewer 的 FK、IK、Follow 页操作 Wuji Hand 2、TacCap 或裸法兰双臂，启动时使用 LeRobot 的双臂 Home。Wuji 工位使用原生 RoboGuard 过滤器对关节、TCP 和双臂轨迹实施碰撞约束。启动命令与离线验收见 [天机仿真](docs/tianji.md)。
 - **Elite + Qt**：交互设置双臂关节、TCP 位姿与夹爪开度，查看仿真运动和碰撞包络。
 - **Elite + Policy**：播放采集动作或手写参考，在同一 3D 视图中对比目标与仿真反馈。
 - **真实 Policy + SDK 状态**：接收未来 TCP 参考与真实关节/TCP 状态，显示机器人、已走轨迹与当前点。
@@ -41,14 +41,18 @@ Qt 仿真、离线 Policy 和在线显示统一使用 **Rerun SDK 0.26.2**，与
 每次打开新终端，在仓库根目录先运行 `source .venv/bin/activate`。Qt 启动 Rerun Viewer 时会通过 `PATH` 查找同一环境的 `rerun` 可执行文件。
 
 ```sh
-# Qt 交互面板与实时 Rerun Viewer
-xmv-elite-qt --collision-profile auto
+# 机型选择器与实时 Rerun Viewer
+xmv-qt
+
+# 直接启动指定机型
+xmv-elite-qt --station tianji-wuji
+xmv-elite-qt --station diagonal-08 --collision-profile auto
 
 # 双臂策略参考与仿真反馈
 xmv-elite-policy
 ```
 
-Qt 提交运动目标，由原生仿真按速度、加速度与碰撞约束推进。Joint / IK / Follow 页的夹爪输入同步，0% 为闭合、100% 为张开，实际开度单独显示。碰撞包络开关只改变显示；`--collision-profile off` 才会关闭碰撞检查。
+Qt 提交运动目标，由原生仿真按速度、加速度与碰撞约束推进。Elite 的 FK / IK / Follow 页同步夹爪输入，0% 为闭合、100% 为张开，实际开度单独显示。碰撞包络开关只改变显示；`--collision-profile off` 才会关闭碰撞检查。
 
 在 08 TacCap 上用原配方启动离线测试板：
 
@@ -60,7 +64,7 @@ xmv-elite-qt --recipe ../lerobot-xense/recipes/teleop/bi_elite_cs66_rt/diagonal-
 
 **Follow · 虚拟手柄** 仅用于 Qt 离线仿真，提供左右臂独立输入球。左键拖动位置，滚轮调整第三轴，右键拖动旋转；按住 Q/E 可在平移时同时旋转。球代表输入设备，不附着在末端，反馈不会把它拉回。松手保留最后目标，重新抓取时从当前仿真 TCP 建立相对基准。FK/IK 与 Follow 的输入互斥，切页本身不取消 SDK 已接受的目标。
 
-Follow 支持从 home 录制、JSON 输入与逐周期反馈保存、按原始控制周期回放，以及 diagonal-08 的“下压＋旋转＋保持＋撤回”离线场景。Rerun 用橙色球显示目标、绿色点显示仿真 TCP。页面显示实际加载的 native `.so` 路径和 SHA256；同为 `libpyelite==0.1.0` 不代表同一构建。详见 [Follow 操作与对照测试](docs/follow.md)。
+Elite Follow 支持从 home 录制、JSON 输入与逐周期反馈保存、按原始控制周期回放，以及 diagonal-08 的“下压＋旋转＋保持＋撤回”离线场景。Rerun 用橙色球显示目标、绿色点显示仿真 TCP。页面显示实际加载的 native `.so` 路径和 SHA256；同为 `libpyelite==0.1.0` 不代表同一构建。详见 [Follow 操作与对照测试](docs/follow.md)。
 
 Policy 默认播放包内 episode 0：4451 帧、30 Hz、约 148 秒，左右臂 TCP 与夹爪按原始时间戳同步播放一次，无需数据挂载或视频。蓝线是待提交参考，已提交部分隐藏，橙点是选中目标，绿线与机器人模型是仿真反馈。夹爪模拟开合运动，不模拟物体抓取接触。
 
