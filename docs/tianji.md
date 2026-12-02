@@ -49,6 +49,6 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python tests/tianji_qt_probe.py evidence --r
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
 ```
 
-Qt 探针从机型选择器打开 Wuji，核对双臂 Home、关节编辑值及 TCP。探针使用 FK 将右臂 J7 移至 2°，在 IK 页分别一次提交沿工位 X 移动 30 mm 的左右 TCP 目标，再在 Follow 页实际拖动左手柄。随后给左 J6/J7 设置 59.76°/89.67°，分别验证双臂轨迹预检和单臂逐步拦停。此路线会触发左 Link7 与 Link5 的碰撞包络；细分物体对与拦停角度随控制周期变化。Home 附近腕部几何体的净余量约为 1.1 mm。实时拦停显示的是最后接受步的最小余量对。触发拦停的约束还可能来自路径上的其他物体。例如从 Home 将左 J1 从 90° 调到 135°，沿途左腕会接近工作台，约在 110° 时侵入工位要求的安全距离。探针核对双臂接受姿态、拦停后另一臂的约束、安全回退和再次 Home。读数写入 `evidence/tianji-ui.json`，各页截图保存为 `evidence/tianji-shared-*.png`。
+Qt 探针从机型选择器打开 Wuji，核对双臂 Home、右 J7 转动、左右 TCP 各沿工位 X 移动 30 mm 和左手 Follow 拖动，再测试危险目标的预检、运动中拦停、退回与重新 Home。左 J6/J7 折至 59.76°/89.67° 时，装配 URDF 的 Link5 和 Link7 原始 STL 确实相交。面板区分候选路径的检查结果和已接受姿态的最近几何对。另以 FK 滑条将左 J6 从 Home 调到 −25°，验证运动到位且没有触发拦停。探针读数和各页截图写入 `evidence/`。
 
-历史探针记录的来源为 lerobot-xensehand `c448b578`、libpytianji `0be15685`、当时的 xense-roboguard `cea04bc0`、xense-description `ab310cff`。仿真覆盖 405 个硬碰撞几何体、7,435 对候选物体。实机仍需核验左右零位、安装与工具标定、实际手指姿态、现场桌面及软垫高度，以及厂商 J6/J7 联动限位、通信延迟和制动距离。
+Wuji 的腕部自碰检测按源网格分片拟合 Link5 和 Link7，将叉形关节的内表面与法兰颈部分开。以 Home 左 J6 转到 −20° 为例，原始 STL 相距 2.50 mm，旧凸包测得 0.365 mm，新凸包测得 2.22 mm。自碰硬余量为 0.5 mm，跨臂和环境余量为 10 mm，预测缓冲为 1 mm。目前工位有 591 个硬几何体，16,255 对候选物体。实机停距、装配误差和活动手指姿态需另行测量。[几何回归](../tests/test_tianji_collision_profile.py)

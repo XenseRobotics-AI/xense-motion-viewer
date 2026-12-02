@@ -25,4 +25,4 @@ Elite 与天机的离线仿真都由 XMV 推进。机械臂 SDK 提供运动计�
 
 子模块固定在 `ba13f80`，其 Wuji 总装与当前碰撞配置的 URDF SHA-256 匹配。升级时，在子模块检出目标远端提交，核对 URDF、网格、工具坐标和碰撞配置，再提交 XMV 的子模块指针。其他检出用 `git submodule update --init --recursive` 跟随该版本。[xense-description](../third_party/xense-description)
 
-XMV 的补充文件放在 [assets/stations](../src/xense_motion_viewer/assets/stations)。Elite 双臂标定总装、单臂控制链、夹爪标定和碰撞配置以表中 libpyelite 构建为来源。裸法兰 URDF、底座与支架来自表中 libpytianji 构建。两者保留原 URDF 字节，所引用的相同网格通过相对符号链接复用子模块。Wuji 的碰撞配置取自已验证的本地资源提交 `ab310cf`，文件随 XMV 分发。更新时，配套 URDF 与碰撞配置一起验证，由 RoboGuard 核对 URDF 哈希。天机 TacCap 和裸法兰当前无配套工位碰撞配置。
+XMV 的补充文件放在 [assets/stations](../src/xense_motion_viewer/assets/stations)。Elite 双臂标定总装、单臂控制链、夹爪标定和碰撞配置以表中 libpyelite 构建为来源。裸法兰 URDF、底座与支架来自表中 libpytianji 构建。两者保留原 URDF 字节，所引用的相同网格通过相对符号链接复用子模块。Wuji 碰撞配置以资源提交 `ab310cf` 为基础，XMV 使用固定子模块的原始 STL 重新拟合左右腕部的内部碰撞包络。维护者在装有 NumPy、SciPy 的环境运行 `python scripts/refit_tianji_wrist.py` 可重建这些包络。[拟合脚本](../scripts/refit_tianji_wrist.py)更新时，配套 URDF 与碰撞配置一起验证，由 RoboGuard 核对 URDF 哈希。天机 TacCap 和裸法兰当前无配套工位碰撞配置。
