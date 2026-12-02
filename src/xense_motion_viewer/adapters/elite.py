@@ -11,9 +11,10 @@ from time import perf_counter
 
 import numpy as np
 
-from ..contracts import AttachedMesh, RobotDescription, RobotState, ToolFrame
+from ..collision_geometry import collision_meshes
+from ..contracts import RobotDescription, RobotState, ToolFrame
 from ..control import ControlCapabilities, JointControl, JointTarget, RobotSession, TcpControl, TcpTarget
-from ..urdf import xyz_rpy
+from ..stations import add_station_arguments
 from ..rerun_compat import connect_viewer
 
 
@@ -34,27 +35,7 @@ class EliteStationAdapter:
                        if j.attrib['type'] != 'fixed' and j.find('mimic') is None}
         defaults = {n: v for n, v in simulation.assembly.viewer_joint_defaults().items()
                     if n in independent and n not in self.grippers.specs}
-        meshes = []
-        if simulation.collision is not None:
-            import trimesh
-            for shape in simulation.collision.shapes:
-                kind = shape['type']
-                if kind == 'box':
-                    mesh = trimesh.creation.box(extents=shape['size'])
-                elif kind == 'convex':
-                    mesh = trimesh.Trimesh(vertices=shape['vertices'], faces=shape['faces'], process=False)
-                elif kind == 'cylinder':
-                    mesh = trimesh.creation.cylinder(radius=shape['radius'], height=shape['length'], sections=24)
-                elif kind == 'capsule':
-                    mesh = trimesh.creation.capsule(radius=shape['radius'], height=shape['length'], count=[16, 24])
-                    # Center from actual bounds: Trimesh's capsule docstring and
-                    # implementation disagree about the origin in 5.1.1.
-                    mesh.apply_translation([0, 0, -float(mesh.bounds[:, 2].mean())])
-                else:
-                    raise ValueError(f'Unsupported Elite collision shape: {kind}')
-                rgba = (1, 0.6, 0, 0.25) if shape['group'] == 'environment' else (0.15, 0.65, 0.6, 0.3)
-                meshes.append(AttachedMesh(shape['name'], shape['frame'], mesh.vertices, mesh.faces,
-                    xyz_rpy(shape['xyz'], shape['rpy']), rgba))
+        meshes = collision_meshes(simulation.collision.shapes) if simulation.collision is not None else ()
         self._description = RobotDescription(
             instance_id, simulation.urdf_path, names + tuple(self.grippers.specs), joint_defaults=defaults,
             tool_frames={side: ToolFrame(f'{side}_tool0', arm.tool) for side, arm in simulation.arms.items()},
@@ -409,82 +390,37 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
     The facade owns named mapping; IK remains in the native SDK.
     """
     _qt_environment()
-    from libpyelite.sim import _load_qt, make_window
-    qt = _load_qt()
-    app = qt['QApplication'].instance() or qt['QApplication']([])
-    adapter = view.adapter if view else EliteStationAdapter(simulation)
-    if view:
-        view.start_display()
-    session = RobotSession(adapter)
+    from PySide6.QtWidgets import QApplication
+    from libpyelite.control_profile import describe_config
+    from libpyelite.sim import target_status, _STALL_WINDOW_S, _STALL_PROGRESS_M, _STALL_PROGRESS_RAD
+    from ..station_window import StationWindow
     from ..follow import QtInputRoutes
-    from ..control import InputOwnershipError
+    from .elite_follow import FollowPanel
+    app = QApplication.instance() or QApplication([])
+    adapter = view.adapter if view else EliteStationAdapter(simulation)
+    session = RobotSession(adapter)
     routes = QtInputRoutes(session)
     inputs = routes.legacy
     runtime = EliteSandboxRuntime(adapter, view)
-    follow_panel = None
-
-    class Facade:
-        def __getattr__(self, key):
-            return getattr(simulation, key)
-
-        def set_joint_target(self, side, q):
-            names = session.capabilities.groups[side]
-            return inputs.submit(JointTarget(side, dict(zip(names, q, strict=True))))
-
-        def set_target(self, side, pose):
-            return inputs.submit(TcpTarget(side, pose))
-
-        def reset(self, q, side='both'):
-            try:
-                with routes.lease.guard():
-                    adapter.reset(q, side)
-                    if follow_panel:
-                        follow_panel.reset()
-            except InputOwnershipError as exc:
-                raise ValueError('Qt input ownership is inactive') from exc
-
-        def reset_to_home(self):
-            try:
-                with routes.lease.guard():
-                    runtime.reset_to_home()
-            except InputOwnershipError as exc:
-                raise ValueError('Qt input ownership is inactive') from exc
-
-    class ViewerFacade:
-        url = 'Rerun native viewer'
-
-        def update(self, model):
-            view.update(simulation)
-
-    window = make_window(qt, Facade(), ViewerFacade() if view else None, xyz_range)
-    window.setWindowTitle(simulation.assembly.model.label + ' FK / IK / Follow — Rerun offline sandbox')
-    for label in window.findChildren(qt['QLabel']):
-        if label.text().startswith('Elite CS66 双臂 FK / IK'):
-            label.setText('Elite CS66 双臂 FK / IK / Follow 仿真')
-    window.mesh_status.setText('Rerun · offline simulation · no hardware connection')
-    for button in window.findChildren(qt['QPushButton']):
-        if 'MeshCat' in button.text():
-            button.setText('打开 Rerun')
-            button.clicked.disconnect()
-            if view:
-                button.clicked.connect(view.open)
-                button.setEnabled(getattr(view.renderer.recording, '_xmv_server', None) is not None)
-    viewer_row = next(row for row in window.findChildren(qt['QHBoxLayout'])
-                      if row.indexOf(window.mesh_status) >= 0)
-    toggle = qt['QPushButton']('显示碰撞包络')
-    toggle.setCheckable(True)
-    toggle.setEnabled(view is not None and bool(adapter.describe().collision_meshes))
+    names = {s: getattr(simulation, s + '_joint_names') for s in simulation.arms}
+    limits = dict(zip(names, np.split(simulation.joint_limits, [len(names['left'])]), strict=True))
+    profile = describe_config(simulation.configs['left'])
+    details = (f"Native Planner（与真机共用）：周期 {profile['planner']['period'] * 1000:g} ms，"
+               f"连续 IK ≤{profile['streaming_iteration_budget']} 次，离线 IK ≤{profile['ik']['max_iterations']} 次，"
+               f"阻尼 {profile['ik']['damping']:g}；TCP 使用 recipe 配置")
+    if simulation.assembly.metadata.get('simulation_only'):
+        details += ' · DH 碰撞测试模型，TCP 位于法兰，尚未提供 DH TCP 标定'
+    window = StationWindow(simulation.assembly.model.label, simulation.urdf_path, details, names, limits,
+                           simulation.tcp_poses(), xyz_range=xyz_range)
+    tabs, receipt_label = window.tabs, window.receipt_status
+    receipt_label.setText('Input owner: qt · target submission does not mean sent or achieved.')
+    window.open_viewer.setEnabled(view is not None and getattr(view.renderer.recording, '_xmv_server', None) is not None)
+    window.collision_toggle.setEnabled(view is not None and bool(adapter.describe().collision_meshes))
     if view:
-        toggle.setChecked(view.collision_visible)
-        toggle.toggled.connect(view.set_collision_visible)
-    viewer_row.addWidget(toggle)
-    window.collision_toggle = toggle
-    receipt_label = qt['QLabel']('Input owner: qt · target submission does not mean sent or achieved.')
-    receipt_label.setWordWrap(True)
-    window.centralWidget().layout().addWidget(receipt_label)
-    from PySide6.QtWidgets import QTabWidget
-    from .elite_follow import FollowPanel
-    tabs = window.findChild(QTabWidget)
+        view.start_display()
+        window.open_viewer.clicked.connect(view.open)
+        window.collision_toggle.setChecked(view.collision_visible)
+        window.collision_toggle.toggled.connect(view.set_collision_visible)
     follow_panel = FollowPanel(simulation, adapter, runtime, routes.follow, receipt_label.setText)
     follow_index = tabs.addTab(follow_panel, 'Follow · 虚拟手柄')
     window.follow_panel = follow_panel
@@ -508,44 +444,72 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
         gripper_panel.refresh()
         receipt_label.setText(f'Input owner: {session.active_source}; switching pages retains the last SDK target.')
     tabs.currentChanged.connect(select_input)
-    original_sync = window._sync_from_q
-
-    def sync():
-        original_sync()
-        gripper_panel.sync()
-    window._sync_from_q = sync
-    original_fk, original_solve = window._apply_fk, window._solve
-
-    def submit(callback, side):
-        previous = session.last_receipt
+    def sync(home=False):
         try:
-            callback(side)
-        except Exception as exc:
-            receipt_label.setText(f'Target rejected: {exc}')
-            return
-        receipt = session.last_receipt
-        if receipt is not previous:
-            receipt_label.setText(f'Target submitted #{receipt.sequence} by {receipt.source}; sent/achieved unknown.')
-            if isinstance(receipt.command, JointTarget):
-                window.fk_status.setText('关节目标已提交；不代表已发送或已到达。')
+            with routes.lease.guard():
+                if home:
+                    runtime.reset_to_home()
+                else:
+                    adapter.reset(simulation.q)
+                    follow_panel.reset()
+                window.sync_controls({s: arm.q for s, arm in simulation.arms.items()}, simulation.tcp_poses())
+                gripper_panel.sync()
+                window.render_timer.start()
+                window.ik_status.setText('已恢复启动关节姿态和 TCP 目标。' if home else '已同步当前关节和 TCP 目标。')
+        except (ValueError, RuntimeError) as exc:
+            window.ik_status.setText(f'恢复被拒绝: {exc}')
 
-    window._apply_fk = lambda side: submit(original_fk, side)
-    window._solve = lambda side: submit(original_solve, side)
+    window.home_requested.connect(lambda: sync(True))
+    window.synchronize.connect(sync)
+
+    def submit(side, *, fk):
+        try:
+            for selected in simulation.arms:
+                if side not in (selected, 'both'):
+                    continue
+                if fk:
+                    joints = window.joints[selected].q()
+                    command = JointTarget(selected, dict(zip(session.capabilities.groups[selected], joints, strict=True)))
+                else:
+                    command = TcpTarget(selected, window.poses[selected].pose())
+                receipt = inputs.submit(command)
+                if fk:
+                    pose = simulation.targets()[selected]
+                    window.poses[selected].include_pose(pose)
+                    window.poses[selected].set_pose(pose)
+                receipt_label.setText(f'Target submitted #{receipt.sequence} by {receipt.source}; sent/achieved unknown.')
+            if fk:
+                window.fk_status.setText('关节目标已提交；不代表已发送或已到达。')
+        except (ValueError, RuntimeError) as exc:
+            receipt_label.setText(f'Target rejected: {exc}')
+
+    window.joint_edit.connect(lambda side: submit(side, fk=True))
+    window.joint_apply.connect(lambda side: submit(side, fk=True))
+    window.tcp_apply.connect(lambda side: submit(side, fk=False))
+    progress = {}
+
+    def classify(side, sample):
+        level, message = target_status(sample)
+        target = simulation.arms[side].target
+        position, angle, now = sample['position_error_m'], sample['orientation_error_rad'], sample['time']
+        previous = progress.get(side)
+        if (previous is None or not np.array_equal(previous[0], target)
+                or position < previous[1] - _STALL_PROGRESS_M or angle < previous[2] - _STALL_PROGRESS_RAD):
+            progress[side] = (target.copy(), position, angle, now)
+        elif level in ('tracking', 'limited') and now - previous[3] > _STALL_WINDOW_S:
+            return 'error', f'目标不可达或受限（{_STALL_WINDOW_S:g} s 内误差未再减小）'
+        return level, message
 
     def display(samples):
         gripper_panel.refresh()
         follow_panel.refresh(samples)
         # Only observations update these controls; set_q blocks widget signals.
-        window._syncing = True
-        try:
-            for side, arm in simulation.arms.items():
-                if arm.joint_target is None:
-                    getattr(window, side + '_joints').set_q(arm.q)
-        finally:
-            window._syncing = False
+        for side, arm in simulation.arms.items():
+            if arm.joint_target is None:
+                window.joints[side].set_q(arm.q)
         if any(arm.joint_target is not None for arm in simulation.arms.values()):
             window.fk_status.setText('仿真实际 q [deg] = ' + np.array2string(np.degrees(simulation.q), precision=2))
-        results = [(side, sample, window._classify(side, sample)) for side, sample in samples.items()]
+        results = [(side, sample, classify(side, sample)) for side, sample in samples.items()]
         window.ik_status.setText('\n'.join(
             f'{side}: {result[1]}, pos={sample["position_error_m"]:.2e} m, '
             f'ori={sample["orientation_error_rad"]:.2e} rad, QP failure={sample["qp_failed"]}, '
@@ -576,52 +540,17 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
             window.render_timer.stop()
             window.ik_status.setText(f'仿真已暂停: {exc}; reset explicitly to a checked safe configuration.')
 
-    window.render_timer.timeout.disconnect()
     window.render_timer.timeout.connect(tick)
     window.advance = advance
     window.session, window.runtime, window.receipt_status = session, runtime, receipt_label
-    def close(event):
-        window.render_timer.stop()
+    def close():
         follow_panel.set_active(False)
         routes.close()
         if view and not view.close(timeout=1.):
             receipt_label.setText('Rerun close timed out; display thread is still draining (control stopped).')
-        event.accept()
-    window.closeEvent = close
+    window.closing.connect(close)
+    sync()
     return app, window
-
-
-def _add_model_arguments(parser):
-    from libpyelite.assembly import available_models
-    models = available_models()
-    parser.add_argument('--station', choices=sorted({name for m in models for name in (m.id, m.station)}))
-    parser.add_argument('--end-effector', choices=sorted({m.end_effector for m in models}),
-                        help='End effector for the station; existing station names default to TacCap')
-    parser.add_argument('--hardware-test-mode', action='store_true',
-                        help='Enable RoboGuard virtual test plates in the offline station')
-    parser.add_argument('--list-models', action='version',
-                        version='\n'.join(f'{m.id}: {m.label}' for m in models))
-
-
-def _parser(qt=False):
-    parser = argparse.ArgumentParser(description='Offline production Elite simulation with Rerun output')
-    _add_model_arguments(parser)
-    parser.add_argument('--recipe', type=Path)
-    parser.add_argument('--collision-profile', help='auto, a profile JSON, or off; same semantics as elite-ik-sim')
-    parser.add_argument('--instance-id', default='elite_station')
-    parser.add_argument('--save', type=Path, required=not qt)
-    if qt:
-        parser.add_argument('--display-hz', type=int, choices=(30, 60), default=30,
-                            help='Maximum display update frequency (default: 30 Hz)')
-        parser.add_argument('--no-viewer', action='store_true')
-        parser.add_argument('--no-show', action='store_true', help='Exercise public command/Qt callbacks and exit')
-        parser.add_argument('--port', type=int, default=9876)
-        parser.add_argument('--xyz-range', type=float, default=0.3)
-    else:
-        parser.add_argument('--show-collision', action='store_true')
-        parser.add_argument('--steps', type=int, default=100)
-        parser.add_argument('--jog-m', type=float, default=0.0, help='Optional small world-X target delta for one arm')
-    return parser
 
 
 def _simulation(args):
@@ -631,13 +560,17 @@ def _simulation(args):
         from xense_motion_viewer.collision import GuardedStationSimulation
     except ImportError as exc:
         raise RuntimeError(
-            'Elite requires the current-production-source libpyelite wheel, xense-roboguard, and their '
-            'dependencies. See README.md installation: install both wheels, '
-            'then python -m pip install -e ".[elite,rerun,qt]" from the repository. '
-            f'A same-version older wheel is insufficient. Original import error: {exc}'
+            'Elite dependencies are missing or incompatible. Set XMV_WHEEL_DIR as described in the README, then run '
+            f'python -m pip install -r requirements-qt.txt. Original import error: {exc}'
         ) from exc
     settings = None if args.recipe is None else load_recipe(args.recipe)
-    station = args.station or (settings or {}).get('native_assembly', 'diagonal-08')
+    station = (settings or {}).get('native_assembly') or 'diagonal-08'
+    end_effector = getattr(args, 'end_effector', None)
+    if args.station:
+        selected = args.station.removeprefix('elite-')
+        if end_effector and end_effector != selected:
+            raise ValueError('--end-effector must agree with --station')
+        end_effector = selected
     collision = args.collision_profile
     if collision is None:
         collision = (settings or {}).get('native_collision_profile')
@@ -647,7 +580,7 @@ def _simulation(args):
             raise ValueError('--hardware-test-mode requires collision checking; select auto or a collision profile')
         collision = None
     return GuardedStationSimulation(station, settings=settings, collision_profile=collision,
-                                    end_effector=getattr(args, 'end_effector', None), hardware_test_mode=test_mode)
+                                    end_effector=end_effector, hardware_test_mode=test_mode)
 
 
 def _open_recording_viewer(recording, port, *, prepare=None):
@@ -684,12 +617,12 @@ def _open_recording_viewer(recording, port, *, prepare=None):
             time.sleep(.05)
 
 
-def _recording(path, *, viewer_port=None):
+def _recording(path, *, viewer_port=None, application_id='xense-motion-viewer-elite'):
     import rerun as rr
     rr.set_strict_mode(True)
     # SDK default microbatch tick is 200ms, visible as drag latency even when
     # Python logging is fast. Match the Elite display's 30Hz delivery cadence.
-    recording = rr.RecordingStream('xense-motion-viewer-elite',
+    recording = rr.RecordingStream(application_id,
                                    batcher_config=rr.ChunkBatcherConfig(flush_tick=.033))
     sinks = []
     if path is not None:
@@ -720,7 +653,16 @@ def _recording(path, *, viewer_port=None):
 
 
 def record_main(argv=None):
-    parser = _parser()
+    parser = argparse.ArgumentParser(description='Offline Elite recording',
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_station_arguments(parser)
+    parser.add_argument('--recipe', type=Path)
+    parser.add_argument('--collision-profile', help='auto, a profile JSON, or off; same semantics as elite-ik-sim')
+    parser.add_argument('--instance-id', default='elite_station')
+    parser.add_argument('--save', type=Path, required=True)
+    parser.add_argument('--show-collision', action='store_true')
+    parser.add_argument('--steps', type=int, default=100)
+    parser.add_argument('--jog-m', type=float, default=0.0, help='Optional small world-X target delta for one arm')
     args = parser.parse_args(argv)
     if args.steps < 0 or not np.isfinite(args.jog_m):
         parser.error('--steps must be nonnegative and --jog-m finite')
@@ -792,11 +734,11 @@ def _load_qt_libraries(qt_lib):
 
 
 def qt_main(argv=None):
-    _load_qt_libraries(_qt_environment())
-    parser = _parser(qt=True)
-    args = parser.parse_args(argv)
-    if not np.isfinite(args.xyz_range) or args.xyz_range <= 0:
-        parser.error('--xyz-range must be finite and positive')
+    from ..qt import main
+    return main(argv, pick=False)
+
+
+def run_elite_qt(args):
     sim = _simulation(args)
     recording = _recording(args.save, viewer_port=None if args.no_viewer else args.port)
     view = EliteRerunView(sim, recording, instance_id=args.instance_id, port=args.port, display_hz=args.display_hz)

@@ -2,11 +2,11 @@
 
 `EliteStationAdapter` 将 `libpyelite.sim.StationSimulation` 接到 xense-motion-viewer。
 Qt 与 Policy 共用 `RobotSession` 和目标提交接口；原生 SDK 负责 IK、规划、
-速度与加速度限制、碰撞检查及错误锁存。
+速度与加速度限制。XMV 将工位 URDF 和碰撞配置交给 RoboGuard，按检查结果推进仿真。
 
 ## 模型与目标
 
-`RobotDescription` 提供 SDK 自带的 URDF、命名关节、基座、工具和碰撞几何。
+`RobotDescription` 提供所选工位的 URDF、命名关节、基座、工具和碰撞几何。
 `RobotState` 提供不可变的完整关节状态及 TCP 位姿。位置使用米，角度使用弧度；
 4×4 刚性变换采用作用于列向量的 `parent_from_child` 约定。
 
@@ -15,11 +15,11 @@ Qt 与 Policy 共用 `RobotSession` 和目标提交接口；原生 SDK 负责 IK
 夹爪开度映射到站点配置的独立手指关节，mimic 手指由 URDF 推导。
 
 ```python
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation
 from xense_motion_viewer import RobotSession, TcpTarget
 from xense_motion_viewer.adapters.elite import EliteStationAdapter
 
-simulation = StationSimulation('diagonal-08', collision_profile='auto')
+simulation = GuardedStationSimulation(end_effector='taccap', collision_profile='auto')
 adapter = EliteStationAdapter(simulation)
 session = RobotSession(adapter)
 inputs = session.activate('application')
@@ -46,7 +46,7 @@ inputs.close()
 显式接管后，旧 Qt 输入无法提交或重置机器人；关闭旧输入也不会释放新输入的所有权。
 释放输入权不等于取消 SDK 已接受的目标。
 
-`xmv-elite-qt` 复用 SDK 的 Joint / IK 面板，并增加仅用于离线仿真的 Follow 虚拟手柄页，输入通过会话转发。
+`xmv-qt --station elite-taccap` 复用 SDK 的 Joint / IK 面板，并增加仅用于离线仿真的 Follow 虚拟手柄页，输入通过会话转发。
 三页夹爪目标同步，观察刷新不会再次提交目标。Rerun 0.26.2 的时间跟随由 Viewer 控制。
 
 SDK 调用在宿主线程执行。`EliteSandboxRuntime.poll()` 沿用原生沙盒的有限追赶调度，

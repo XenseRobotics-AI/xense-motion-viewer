@@ -4,12 +4,13 @@ import pytest
 
 pytest.importorskip('libpyelite')
 from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
-from xense_motion_viewer.adapters.elite import EliteStationAdapter, _parser, _simulation
+from xense_motion_viewer.adapters.elite import EliteStationAdapter, _simulation
+from xense_motion_viewer.qt import _parser
 
 
 def test_cli_selects_dh_without_changing_taccap_default():
-    parser = _parser(qt=True)
-    dh = _simulation(parser.parse_args(['--station', 'diagonal-08', '--end-effector', 'dh-ag95', '--collision-profile', 'auto']))
+    parser = _parser()
+    dh = _simulation(parser.parse_args(['--station', 'elite-dh-ag95', '--collision-profile', 'auto']))
     assert dh.assembly.name == 'diagonal-08-dh-ag95'
     assert dh.collision is not None and dh.collision_error is None
     assert _simulation(parser.parse_args([])).assembly.name == 'diagonal-08-taccap'

@@ -1,6 +1,8 @@
 # Policy 参考、轨迹与遥测
 
-`xmv-elite-policy` 将采集动作或手写目标作为参考，驱动原生 Elite 双臂仿真。
+已有 Elite 轨迹录制可用 `xmv-policy-replay /path/to/episode.rrd` 离线回放。
+
+`xmv-policy --station elite-taccap` 将采集动作或手写目标作为参考，驱动原生 Elite 双臂仿真。
 它不运行模型推理；显示和回放都不取得机器人输入权。
 
 ## 参考与执行
@@ -38,7 +40,7 @@ XYZ 单位为米，6D 姿态表示旋转矩阵的前两列，加载时正交化�
 ```sh
 python scripts/import_elite_episode.py /path/to/dataset \
   --episode 1 --output recordings/episode-1.npz
-xmv-elite-policy --trajectory recordings/episode-1.npz
+xmv-policy --trajectory recordings/episode-1.npz
 ```
 
 导入需要 PyArrow，随 `rerun` 可选依赖安装。输入数据集须为 `v3.0` 格式，

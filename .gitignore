@@ -4,7 +4,7 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
-/vendor/wheels/*.whl
+*.whl
 
 # Local verification environments, large recordings and generated demo outputs
 /evidence/

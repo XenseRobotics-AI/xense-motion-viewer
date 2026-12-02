@@ -70,8 +70,8 @@ def repro_trace(simulation, metadata, *, side='left', angle=.08):
     """The deterministic collision regression, with explicit offline start pose."""
     if side not in simulation.arms or not np.isfinite(angle):
         raise ValueError('Invalid reproduction parameters')
-    if simulation.assembly.root.name != 'diagonal-08':
-        raise ValueError('这个离线反例使用 diagonal-08，请使用对应站点')
+    if simulation.assembly.name != 'diagonal-08-taccap':
+        raise ValueError('这个离线反例需要 elite-taccap 的 08 布局')
     q = simulation.home_q.copy()
     initial = np.array([-1.15, -.53, 1.45, -.62, 1.78, -.66])
     if side == 'right':
@@ -245,18 +245,10 @@ class HandPad(QWidget):
         p.end()
 
 
-class FollowPanel(ControlPage):
-    def __init__(self, simulation, adapter, runtime, inputs, report, parent=None):
+class VirtualHandsPage(ControlPage):
+    def __init__(self, controller, inputs, report, parent=None):
         super().__init__(parent)
-        self.sim, self.adapter, self.runtime = simulation, adapter, runtime
-        self.inputs, self.report = inputs, report
-        self.on_prepared = None
-        self.failure_phase = 'native'
-        self.metadata = build_info(simulation, adapter.grippers)
-        self.controller = FollowInput(inputs, lambda s: simulation.tcp_poses()[s],
-                                      period=next(iter(simulation.arms.values())).config.period)
-        self.manual_inputs = ManualFollowInput(self)
-        self.loaded_trace = None
+        self.controller, self.inputs, self.report = controller, inputs, report
         self.hold_metrics = {}
         self.pads, self.observations, self.gripper_layouts = {}, {}, {}
         self.setObjectName('follow_page')
@@ -288,6 +280,53 @@ class FollowPanel(ControlPage):
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             self.observations[side] = label; layout.addWidget(label)
             self.gripper_layouts[side] = layout
+        self.status = QLabel(controller.message)
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+
+    def set_active(self, active):
+        for pad in self.pads.values():
+            pad.release_input()
+        self.hold_metrics.clear()
+        self.controller.set_enabled(active)
+
+    def error(self, message):
+        self.controller.message = '输入被拒绝：' + str(message)
+        self.status.setText(self.controller.message)
+        self.report(self.controller.message)
+
+    def show_feedback(self, poses, targets, samples):
+        c = self.controller
+        for side, pad in self.pads.items():
+            pad.setEnabled(c.active and c.playback is None)
+            pad.update()
+            actual = poses[side][:3, 3]
+            target = targets.get(side, poses[side])[:3, 3]
+            sample = samples.get(side, {})
+            state = ('异常暂停' if c.paused else '碰撞限制（参考保持）' if sample.get('collision_hold')
+                     else '运动受限' if sample.get('collision_limited') else '跟踪 / 待输入')
+            hold = self.hold_metrics.get(side)
+            held_text = '' if hold is None else f'\n目标固定 {hold["age"]:.2f} s · 稳定 0.5 s 后最大位移 {hold["drift"]*1000:.2f} mm'
+            self.observations[side].setText(
+                f'手柄位置 [m] {np.array2string(c.hands[side][:3,3], precision=3)}\n'
+                f'目标 TCP {np.array2string(target, precision=3)}\n'
+                f'仿真 TCP {np.array2string(actual, precision=3)} · 误差 {np.linalg.norm(target-actual)*1000:.2f} mm · {state}' + held_text)
+        suffix = f' · 已记录 {c.step_index*c.period:.2f} s' if c.recording else ''
+        self.status.setText((c.message if self.inputs.active else f'输入未启用；当前来源由其他页面或程序持有') + suffix)
+
+
+class FollowPanel(VirtualHandsPage):
+    def __init__(self, simulation, adapter, runtime, inputs, report, parent=None):
+        self.sim, self.adapter, self.runtime = simulation, adapter, runtime
+        self.on_prepared = None
+        self.failure_phase = 'native'
+        self.metadata = build_info(simulation, adapter.grippers)
+        controller = FollowInput(inputs, lambda s: simulation.tcp_poses()[s],
+                                      period=next(iter(simulation.arms.values())).config.period)
+        super().__init__(controller, inputs, report, parent)
+        self.manual_inputs = ManualFollowInput(self)
+        self.loaded_trace = None
+        root = self.body
         bar = self.add_row()
         self.record_button = QPushButton('从 home 新录制')
         self.stop_button = QPushButton('结束录制 / 回放')
@@ -316,18 +355,13 @@ class FollowPanel(ControlPage):
         self.load_button.clicked.connect(self.load)
         self.replay_button.clicked.connect(lambda: self.run(lambda: self.play(self.loaded_trace)))
         self.repro_button.clicked.connect(lambda: self.run(self.reproduce))
-        self.status = QLabel(self.controller.message); self.status.setWordWrap(True); root.addWidget(self.status)
+        root.addWidget(self.status)
         info = QLabel(f'运行 SDK {self.metadata["sdk_version"]} · native SHA256 {self.metadata["native_sha256"][:16]}\n'
                       f'{Path(self.metadata["native_path"]).name}')
         info.setToolTip(self.metadata["native_path"])
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info.setWordWrap(True); root.addWidget(info)
         self.refresh({})
-
-    def error(self, message):
-        self.controller.message = '输入被拒绝：' + str(message)
-        self.status.setText(self.controller.message)
-        self.report(self.controller.message)
 
     def run(self, function):
         try:
@@ -337,9 +371,7 @@ class FollowPanel(ControlPage):
         self.refresh({})
 
     def set_active(self, active):
-        for pad in self.pads.values(): pad.release_input()
-        self.hold_metrics.clear()
-        self.controller.set_enabled(active)
+        super().set_active(active)
         self.refresh({})
 
     def prepare(self, initial_q):
@@ -415,23 +447,8 @@ class FollowPanel(ControlPage):
             self.run(read)
 
     def refresh(self, samples):
+        self.show_feedback(self.sim.tcp_poses(), self.sim.targets(), samples)
         c = self.controller
-        for side, pad in self.pads.items():
-            pad.setEnabled(c.active and c.playback is None)
-            pad.update()
-            actual = self.sim.tcp_poses()[side][:3, 3]
-            target = self.sim.targets()[side][:3, 3]
-            sample = samples.get(side, {})
-            state = ('异常暂停' if c.paused else '碰撞限制（参考保持）' if sample.get('collision_hold')
-                     else '运动受限' if sample.get('collision_limited') else '跟踪 / 待输入')
-            hold = self.hold_metrics.get(side)
-            held_text = '' if hold is None else f'\n目标固定 {hold["age"]:.2f} s · 稳定 0.5 s 后最大位移 {hold["drift"]*1000:.2f} mm'
-            self.observations[side].setText(
-                f'手柄位置 [m] {np.array2string(c.hands[side][:3,3], precision=3)}\n'
-                f'目标 TCP {np.array2string(target, precision=3)}\n'
-                f'仿真 TCP {np.array2string(actual, precision=3)} · 误差 {np.linalg.norm(target-actual)*1000:.2f} mm · {state}' + held_text)
-        suffix = f' · 已记录 {c.step_index*c.period:.2f} s' if c.recording else ''
-        self.status.setText((c.message if self.inputs.active else f'输入未启用；当前来源由其他页面或程序持有') + suffix)
         self.record_button.setEnabled(self.inputs.active and c.playback is None)
         self.replay_button.setEnabled(self.inputs.active and self.loaded_trace is not None)
         self.repro_button.setEnabled(self.inputs.active)

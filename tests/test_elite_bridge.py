@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -10,6 +11,7 @@ from rrd_reader import RrdReader
 pytest.importorskip('libpyelite')
 from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from xense_motion_viewer.adapters.elite import EliteStationAdapter
+from xense_motion_viewer.stations import STATION_ASSETS
 from xense_motion_viewer.urdf import URDFModel
 
 pytestmark = pytest.mark.elite
@@ -21,6 +23,10 @@ def test_production_pinocchio_link_tool_and_collision_parity(station):
     sim = StationSimulation(station, collision_profile='auto')
     adapter = EliteStationAdapter(sim)
     description = adapter.describe()
+    assert description.urdf_path.is_relative_to(STATION_ASSETS)
+    assert all(Path(config.model_path).is_relative_to(STATION_ASSETS) for config in sim.configs.values())
+    assert sim._collision_layer.urdf == description.urdf_path
+    assert sim._collision_layer.profile == sim.assembly.root / 'collision.json'
     model = URDFModel(description)
     # Adapter construction/snapshot cannot reset or step the simulation.
     before = sim.q.copy()
@@ -55,7 +61,7 @@ def test_production_pinocchio_link_tool_and_collision_parity(station):
                 [-shape['length']/2-shape['radius'], shape['length']/2+shape['radius']], atol=1e-8)
 
 
-@pytest.mark.parametrize('model', ['diagonal-08', 'diagonal-08-dh-ag95'])
+@pytest.mark.parametrize('model', ['elite-taccap', 'elite-dh-ag95'])
 def test_qt_entry_offscreen(tmp_path, model):
     path = tmp_path/'qt.rrd'
     env = os.environ | {'QT_QPA_PLATFORM': 'offscreen'}

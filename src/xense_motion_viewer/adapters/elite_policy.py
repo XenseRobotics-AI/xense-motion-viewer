@@ -74,10 +74,12 @@ def example_chunk(adapter, *, kind, chunk_id, now, anchor=None, direction=1, sid
 
 def main(argv=None):
     from ..policy_renderer import PolicyRerunRenderer
-    from .elite import EliteStationAdapter, _recording, _simulation, _add_model_arguments
+    from .elite import EliteStationAdapter, _recording, _simulation
+    from ..stations import add_station_arguments
     from .elite_trajectory import DEFAULT_TRAJECTORY, RecordedTrajectory
-    parser = argparse.ArgumentParser(description='Offline Elite full policy chunk + native response; no hardware')
-    _add_model_arguments(parser)
+    parser = argparse.ArgumentParser(description='Offline Elite policy input and simulation. Replay saved RRDs with xmv-policy-replay.',
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_station_arguments(parser)
     parser.add_argument('--recipe', type=Path)
     parser.add_argument('--collision-profile')
     parser.add_argument('--save', type=Path)
