@@ -2,7 +2,6 @@ from pathlib import Path
 import os
 import subprocess
 import sys
-from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -129,48 +128,69 @@ def test_production_qt_motion_and_collision(tmp_path, record):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
+def test_unreachable_wuji_follow_can_reverse_without_sync(monkeypatch):
     pytest.importorskip('PySide6')
-    from PySide6.QtWidgets import QApplication, QPushButton
+    from PySide6.QtWidgets import QApplication
     from xense_motion_viewer.adapters.tianji_qt import TianjiControls
 
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
     app = QApplication.instance() or QApplication([])
-    sim = TianjiSimulation('tianji-bare')
-    controls = TianjiControls(sim, xyz_range=3.)
+    sim = TianjiSimulation('tianji-wuji')
+    controls = TianjiControls(sim)
     window = controls.window
-    window.show()
-    def wait_for(condition):
-        deadline = monotonic() + 4
-        while not condition():
-            assert monotonic() < deadline, window.receipt_status.text()
-            app.processEvents()
-            sleep(.005)
-
+    window.render_timer.stop()
     try:
-        window.tabs.setCurrentIndex(1)
-        window.left_pose.controls['x'].spin.setValue(2.5)
-        wait_for(lambda: 'IK 拒绝' in window.receipt_status.text())
-        before = sim.snapshot().tcp_poses['right']
-        failures = sim.ik_failures
-        x = window.right_pose.controls['x'].spin
-        x.setValue(x.value() + .008)
-        right = window.findChild(QPushButton, 'ik_right')
-        right.click()
-        for _ in range(15):
-            app.processEvents()
-            sleep(.01)
-        assert not right.isEnabled() and not sim.targets
-        assert sim.ik_failures == failures
-        np.testing.assert_allclose(sim.snapshot().tcp_poses['right'], before, atol=1e-8)
-        window.sync_button.click()
-        wait_for(lambda: right.isEnabled())
-        x.setValue(x.value() + .008)
-        right.click()
-        wait_for(lambda: abs(sim.snapshot().tcp_poses['right'][0, 3] - before[0, 3] - .008) < .0003)
-        assert set(sim.targets) == {'right'}
+        window.tabs.setCurrentIndex(controls.follow_index)
+        follow = controls.follow
+        follow.begin_grip('left')
+        follow.move_hand('left', [.30, 0., 0.])
+        for _ in range(700):
+            controls.refresh()
+            if sim.ik_failures:
+                break
+        assert sim.ik_failures == 1 and 'IK 拒绝' in window.receipt_status.text()
+        assert window.tabs.isEnabled() and not sim.targets and not follow.targets
+        accepted = sim.q.copy()
+        tcp = sim.snapshot().tcp_poses['left'].copy()
+        for _ in range(20):
+            controls.refresh()
+        np.testing.assert_array_equal(sim.q, accepted)
+        follow.move_hand('left', [-.015, 0., 0.])
+        for _ in range(65):
+            controls.refresh()
+        np.testing.assert_allclose(sim.snapshot().tcp_poses['left'][:3, 3], tcp[:3, 3] - [.015, 0., 0.], atol=.0003)
+        assert sim.ik_failures == 1 and sim.station.check(sim.q).safe
+        np.testing.assert_array_equal(sim.q[1], accepted[1])
+        # A fresh FK command can also take over from the active TCP command.
+        window.tabs.setCurrentIndex(0)
+        controls.home()
+        assert sim.trajectory is not None and not sim.targets
     finally:
         window.close()
+
+
+def test_invalid_candidate_keeps_pose_and_distinguishes_limits_from_faults(monkeypatch):
+    from xense_motion_viewer.control import TcpTarget
+
+    sim = TianjiSimulation('tianji-bare')
+    try:
+        accepted = sim.q.copy()
+        command = TcpTarget('left', sim.snapshot().tcp_poses['left'])
+        candidate = accepted.copy()
+        candidate[0, 0] = sim.upper[0, 0] + .01
+        monkeypatch.setattr(sim, '_cartesian_candidate', lambda: candidate)
+        sim.submit(command)
+        sim.step()
+        np.testing.assert_array_equal(sim.q, accepted)
+        assert not sim.hold_reason and '关节限位' in sim.last_rejection and not sim.targets
+        candidate[0, 0] = np.nan
+        sim.submit(command)
+        sim.step()
+        np.testing.assert_array_equal(sim.q, accepted)
+        with pytest.raises(ValueError, match='非有限'):
+            sim.submit(command)
+    finally:
+        sim.close()
 
 
 def test_follow_keeps_grips_and_discards_stale_targets_on_collision(monkeypatch):

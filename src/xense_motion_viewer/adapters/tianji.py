@@ -124,6 +124,8 @@ class TianjiSimulation:
         self.trajectory_sequence = self.completed = 0
         self.ik_successes = self.ik_failures = 0
         self.hold_reason = ''
+        self.rejections = 0
+        self.last_rejection = ''
         self.holds = 0
         self.last_collision = None
         self.rejected_path = None
@@ -175,8 +177,6 @@ class TianjiSimulation:
         if not isinstance(command, JointTarget):
             self.targets[command.tcp] = command.world_from_tcp
             return
-        if self.targets:
-            raise ValueError('TCP 控制中，请先停止并同步反馈')
         if not np.isfinite(self.duration) or self.duration <= 0:
             raise ValueError('轨迹时长必须为有限正数')
         goal = self.q.copy()
@@ -187,6 +187,7 @@ class TianjiSimulation:
             self._preflight(self.q, goal)
         # The peak slope of the SDK's quintic minimum-jerk curve is 1.875.
         duration = max(self.duration, float(np.max(1.875 * np.abs(goal - self.q) / self.velocity)))
+        self.targets.clear()
         self.trajectory = JointTrajectory(self.q.copy(), goal, int(np.ceil(duration / self.period)))
         self.trajectory_sequence += 1
 
@@ -205,7 +206,7 @@ class TianjiSimulation:
             result = self.kinematics.solve(index, waypoint, self.q[index], max_step)
             if not result['success']:
                 self.ik_failures += 1
-                self._hold('IK 拒绝目标，双臂已保持。请停止并同步反馈后提交新目标')
+                self._reject_target('IK 拒绝目标，双臂保持。可直接拖回或提交新目标。')
                 return None
             delta = np.asarray(result['q']) - self.q[index]
             candidate[index] += np.clip(delta, -max_step, max_step)
@@ -238,8 +239,7 @@ class TianjiSimulation:
             self.holds += 1
             # Discard the intercepted plan. A fresh command will start from result.q
             # and pass through the same whole-step certificate. Faults still latch.
-            self.trajectory = None
-            self.targets.clear()
+            self._reject_target('RoboGuard 已拦停上个目标。可直接拖回或提交新的安全目标。')
         return np.asarray(result.q)
 
     def step(self):
@@ -261,8 +261,11 @@ class TianjiSimulation:
                 return
         else:
             return
-        if not np.isfinite(candidate).all() or (candidate < self.lower).any() or (candidate > self.upper).any():
-            self._hold('候选位置超出关节限位，双臂已保持。请停止并同步反馈')
+        if not np.isfinite(candidate).all():
+            self._hold('候选位置含非有限数值，双臂已保持。请停止并同步反馈')
+            return
+        if (candidate < self.lower).any() or (candidate > self.upper).any():
+            self._reject_target('目标超出关节限位，双臂保持。可直接拖回或提交新目标。')
             return
         if self.station and np.any(candidate != self.q):
             try:
@@ -275,6 +278,12 @@ class TianjiSimulation:
                 and np.allclose(self.q, plan.goal, atol=1e-10, rtol=0)):
             self.trajectory = None
             self.completed = self.trajectory_sequence
+
+    def _reject_target(self, message):
+        self.trajectory = None
+        self.targets.clear()
+        self.rejections += 1
+        self.last_rejection = message
 
     def _hold(self, reason):
         self.trajectory = None

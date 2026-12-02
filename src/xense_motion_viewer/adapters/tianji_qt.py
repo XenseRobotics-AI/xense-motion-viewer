@@ -110,6 +110,7 @@ class TianjiControls:
                                                                          open_viewer=True))
         w.collision_toggle.setEnabled(bool(display and sim.station))
         self.completed = sim.completed
+        self.last_rejection = sim.rejections
         self.last_hold = 0
         self.collision = self.clearance = self.last_reason = ''
         self.last_check = -1.
@@ -211,11 +212,14 @@ class TianjiControls:
                     self.follow.reset()
                     self.log_event(reason)
                 w.receipt_status.setText(reason)
-            elif sim.holds > self.last_hold:
+            elif sim.rejections != self.last_rejection:
+                self.last_rejection = sim.rejections
                 self.pending_joints.clear()
                 self.sync(state)
                 self.follow.reanchor_after_hold(state.tcp_poses)
-                w.receipt_status.setText('RoboGuard 已拦停上个目标。可直接拖回或提交新的安全目标。')
+                w.receipt_status.setText(sim.last_rejection)
+                if sim.holds == self.last_hold:
+                    self.log_event(sim.last_rejection)
             elif sim.trajectory is None and self.pending_joints:
                 pending, self.pending_joints = self.pending_joints, {}
                 self.send_joints(pending)
