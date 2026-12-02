@@ -103,6 +103,20 @@ def test_wuji_wrist_jog_reaches_goal_with_station_protection():
         sim.close()
 
 
+def test_wuji_tcp_speed_limits_match_default_elite_station():
+    pytest.importorskip('libpyelite')
+    from xense_motion_viewer.collision import GuardedStationSimulation
+
+    elite = GuardedStationSimulation(end_effector='taccap', collision_profile='auto')
+    sim = TianjiSimulation('tianji-wuji')
+    try:
+        for arm in elite.arms.values():
+            assert sim.tcp_linear_limit == arm.config.max_linear_velocity
+            assert sim.tcp_angular_limit == arm.config.max_angular_velocity
+    finally:
+        sim.close()
+
+
 def test_explicit_off_is_visible_and_bad_profile_cannot_start(tmp_path):
     sim = TianjiSimulation(collision_profile='off')
     try:
@@ -220,7 +234,12 @@ def test_follow_keeps_grips_and_discards_stale_targets_on_collision(monkeypatch)
 
         right_start = sim.snapshot().tcp_poses['right'][0, 3]
         follow.move_hand('left', [0., 0., -.060])
-        ticks(55)
+        start_z = sim.snapshot().tcp_poses['left'][2, 3]
+        for _ in range(100):
+            ticks(1)
+            if start_z - sim.snapshot().tcp_poses['left'][2, 3] >= .010:
+                break
+        assert start_z - sim.snapshot().tcp_poses['left'][2, 3] >= .010 and sim.holds == 0
         # The other hand still has an outstanding goal when the left is intercepted.
         follow.move_hand('right', [.040, 0., 0.])
         follow.angular_rates['right'][2] = .01

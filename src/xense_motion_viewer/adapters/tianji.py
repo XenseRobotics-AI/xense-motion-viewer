@@ -110,7 +110,7 @@ class TianjiSimulation:
         neutral = URDFModel(self._description).link_transforms(dict.fromkeys(names, 0.))
         self.world_from_base = {s: neutral[f'Base_{suffix}'] for s, suffix in zip(SIDES, ('L', 'R'), strict=True)}
         self.tcp_linear_limit, self.tcp_angular_limit = (
-            (.05, np.deg2rad(20.)) if model == 'tianji-wuji' else (1., 3.14)
+            (.25, 1.) if model == 'tianji-wuji' else (1., 3.14)
         )
         self.kinematics = sdk.PinkIKModel(tool_kine, tool_kine)
         self.interpolation = sdk.NativeTianjiController  # Only the SDK's stateless interpolation functions.
@@ -209,7 +209,8 @@ class TianjiSimulation:
                 self._reject_target('IK 拒绝目标，双臂保持。可直接拖回或提交新目标。')
                 return None
             delta = np.asarray(result['q']) - self.q[index]
-            candidate[index] += np.clip(delta, -max_step, max_step)
+            # Preserve the IK direction when a joint reaches its per-tick speed limit.
+            candidate[index] += delta / max(1., np.max(np.abs(delta) / max_step))
         self.ik_successes += 1
         return candidate
 
