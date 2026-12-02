@@ -23,6 +23,7 @@ from libpyelite.control_profile import native_config
 from libpyelite.sim import Simulation, StationSimulation
 from xense_roboguard import Arm, ArmInput, Station
 
+from .guarded_step import guarded_step
 from .stations import STATION_ASSETS
 
 
@@ -199,34 +200,30 @@ class GuardedStationSimulation(StationSimulation):
         # Tick-start inputs keep the previous reference (r0); the barrier is
         # linearised once at the published joints.
         inputs = self._inputs()
-        context = self.guard.begin_tick(inputs, period)
+
+        def plan_reference(items):
+            for arm in self.arms.values():
+                arm.pending = bool(arm.planner.plan_reference(now))
+            for item, arm in zip(items, self.arms.values(), strict=True):
+                item.reference = np.asarray(arm.planner.reference(), dtype=float)
+                item.pending = bool(arm.pending)
+                item.joint_mode = bool(arm.planner.joint_mode)
+            return True
+
+        def advance(reference):
+            for index, arm in enumerate(self.arms.values()):
+                if not np.array_equal(reference[index], inputs[index].reference):
+                    arm.planner.set_reference(reference[index])
+            return [
+                np.asarray(arm.planner.advance(), dtype=float) if arm.planner.pending
+                else np.asarray(arm.planner.q(), dtype=float)
+                for arm in self.arms.values()
+            ]
+
+        context, _, certified = guarded_step(self.guard, inputs, period, plan_reference, advance)
         if context.hold:
             self.last_collision = self.collision.result(context.clearance)
             return self._hold(previous, now, context.clearance)
-
-        # Plan this tick's reference, then hand the guard the new one. The
-        # difference from r0 is the reference motion the barrier constrains.
-        for arm in self.arms.values():
-            arm.pending = bool(arm.planner.plan_reference(now))
-        for item, arm in zip(inputs, self.arms.values(), strict=True):
-            item.reference = np.asarray(arm.planner.reference(), dtype=float)
-            item.pending = bool(arm.pending)
-            item.joint_mode = bool(arm.planner.joint_mode)
-
-        # Stage 1: pull each planned reference inside the barrier. A blocked arm
-        # whose slide would not get its TCP closer is held instead of drifting.
-        projected = self.guard.project_reference(context, inputs)
-        for index, arm in enumerate(self.arms.values()):
-            if not np.array_equal(projected.reference[index], inputs[index].reference):
-                arm.planner.set_reference(projected.reference[index])
-
-        # Stage 2: advance the limiters, then certify the candidate step.
-        advanced = [
-            np.asarray(arm.planner.advance(), dtype=float) if arm.planner.pending
-            else np.asarray(arm.planner.q(), dtype=float)
-            for arm in self.arms.values()
-        ]
-        certified = self.guard.certify_step(context, inputs, advanced)
         if certified.measured_geometry_hold:
             self.last_collision = self.collision.result(certified.clearance)
             return self._hold(previous, now, certified.clearance)

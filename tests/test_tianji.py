@@ -11,7 +11,7 @@ pytest.importorskip('xense_description')
 pytest.importorskip('xense_roboguard')
 
 from xense_motion_viewer.adapters.tianji import GROUPS, MODELS, SIDES, TianjiSimulation
-from xense_motion_viewer.control import JointTarget
+from xense_motion_viewer.control import JointTarget, TcpTarget
 from xense_motion_viewer.stations import STATION_ASSETS
 from xense_motion_viewer.urdf import URDFModel
 from xense_description.assets import ASSET_ROOT
@@ -117,6 +117,93 @@ def test_wuji_tcp_speed_limits_match_default_elite_station():
         sim.close()
 
 
+def test_wuji_projected_reference_drives_the_certified_step(monkeypatch):
+    sim = TianjiSimulation()
+    native = sim.station.guard
+    phases = []
+
+    class ObservedGuard:
+        def begin_tick(self, inputs, dt):
+            phases.append('begin')
+            np.testing.assert_array_equal([i.q for i in inputs], sim.q)
+            np.testing.assert_array_equal([i.reference for i in inputs], sim.reference)
+            return native.begin_tick(inputs, dt)
+
+        def project_reference(self, context, inputs):
+            phases.append('project')
+            self.inputs = inputs
+            self.requested = np.array([i.reference for i in inputs])
+            self.projected = native.project_reference(context, inputs)
+            return self.projected
+
+        def certify_step(self, context, inputs, candidate):
+            phases.append('certify')
+            self.candidate = np.array(candidate)
+            self.certified = native.certify_step(context, inputs, candidate)
+            return self.certified
+
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+    guard = ObservedGuard()
+    monkeypatch.setattr(sim.station, 'guard', guard)
+    try:
+        pose = sim.q[0].copy()
+        pose[0] = np.deg2rad(104.)
+        sim.submit(JointTarget('left', dict(zip(GROUPS['left'], pose, strict=True))))
+        for _ in range(sim.trajectory.ticks):
+            sim.step()
+        assert guard.inputs[0].joint_mode and not guard.projected.ran
+
+        goal = sim.snapshot().tcp_poses['left'].copy()
+        goal[2, 3] -= .060
+        sim.submit(TcpTarget('left', goal))
+        for _ in range(100):
+            phases.clear()
+            previous = sim.q.copy()
+            if 'right' not in sim.targets and sim.snapshot().tcp_poses['left'][2, 3] < goal[2, 3] + .050:
+                right_goal = sim.snapshot().tcp_poses['right'].copy()
+                right_goal[0, 3] += .040
+                sim.submit(TcpTarget('right', right_goal))
+            sim.step()
+            assert phases == ['begin', 'project', 'certify']
+            left, right = guard.inputs
+            assert left.active and left.pending and not left.joint_mode
+            assert left.joint_motion_limits and right.active == right.pending
+            np.testing.assert_allclose(sim.world_from_base['left'] @ np.reshape(left.goal, (4, 4)), goal)
+            assert guard.projected.ran
+            np.testing.assert_allclose(guard.candidate, guard.projected.reference, atol=1e-10, rtol=0)
+            np.testing.assert_array_equal(sim.q, guard.certified.q)
+            if sim.holds:
+                break
+        assert sim.holds == 1
+        assert np.max(np.abs(guard.candidate - guard.requested)) > 1e-5
+        assert np.max(np.abs(sim.q[1] - previous[1])) > 1e-5
+        np.testing.assert_array_equal(sim.reference, sim.q)
+        assert not sim.targets and sim.station.check(sim.q).safe
+    finally:
+        sim.close()
+
+
+def test_wuji_guarded_tcp_preserves_straight_line_and_follow_speed():
+    sim = TianjiSimulation()
+    try:
+        for dx in (.030, -.030):
+            start = sim.snapshot().tcp_poses['left'].copy()
+            goal = start.copy()
+            goal[0, 3] += dx
+            sim.submit(TcpTarget('left', goal))
+            for _ in range(13):
+                sim.step()
+                pose = sim.snapshot().tcp_poses['left']
+                np.testing.assert_allclose(pose[1:3, 3], start[1:3, 3], atol=.0003, rtol=0)
+                np.testing.assert_allclose(pose[:3, :3], goal[:3, :3], atol=.001, rtol=0)
+            np.testing.assert_allclose(pose[:3, 3], goal[:3, 3], atol=.0003, rtol=0)
+        assert sim.holds == 0
+    finally:
+        sim.close()
+
+
 def test_explicit_off_is_visible_and_bad_profile_cannot_start(tmp_path):
     sim = TianjiSimulation(collision_profile='off')
     try:
@@ -192,7 +279,7 @@ def test_invalid_candidate_keeps_pose_and_distinguishes_limits_from_faults(monke
         command = TcpTarget('left', sim.snapshot().tcp_poses['left'])
         candidate = accepted.copy()
         candidate[0, 0] = sim.upper[0, 0] + .01
-        monkeypatch.setattr(sim, '_cartesian_candidate', lambda: candidate)
+        monkeypatch.setattr(sim, '_cartesian_reference', lambda goals: candidate)
         sim.submit(command)
         sim.step()
         np.testing.assert_array_equal(sim.q, accepted)

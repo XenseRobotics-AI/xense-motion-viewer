@@ -19,7 +19,9 @@ xmv-qt --station tianji-wuji
 xmv-qt --station tianji-wuji --save recordings/tianji.rrd
 ```
 
-每个 Qt 控制周期由 XMV 推进一步。关节目标使用 SDK 的最小加加速度插值，TCP 目标使用 SDK 的位姿插值和 IK。启用碰撞保护的工位由 XMV 直接调用 RoboGuard 审核候选关节位置，Qt 和录制均读取获准的位置。
+XMV 每 10 ms 推进一步。Wuji 与 Elite 共用 RoboGuard 控制循环。TCP 和 Follow 使用 SDK 插值及 IK 生成关节参考，RoboGuard 先投影参考，XMV 再按关节速度上限向投影位置推进，最后由 RoboGuard 认证整个运动步。FK 使用 SDK 的五次插值生成关节轨迹，由同一循环认证。Qt 与录制均使用实际获准的位置。
+
+Wuji 离线 TCP 的上限是 0.25 m/s 和 1 rad/s。天机的位置伺服每拍限制关节位移，允许下一拍直接反向。对速度上限 `v` 和周期 `T`，传给 RoboGuard 的仿真命令差分上限为 `2v/T`（加速度）和 `4v/T²`（加加速度）。实机控制需要使用设备的动力学参数。
 
 Wuji 和 TacCap 总装来自 `xense_description.get_assembly_urdf`，裸法兰使用 XMV 管理的 `marvin_m6.urdf`。也可用 `--assembly /path/to/assets/assemblies/humanoid-tianji-m6ccs` 指定总装目录，保留其相对网格路径。默认 Wuji 总装使用 XMV 的 `assets/stations/tianji-wuji/collision.json`。显式指定总装目录时，自动模式从该目录的 `collision/collision.json` 读取配套配置。支持显式配置路径，RoboGuard 校验总装 URDF 哈希，适配器核验必要的硬碰撞部件。启用保护时，缺件、配置不匹配或初始姿态不安全都会阻止启动。显式 `--collision-profile off` 可运行无保护仿真，面板持续显示关闭状态。
 

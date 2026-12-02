@@ -8,6 +8,7 @@ import numpy as np
 from ..collision_geometry import collision_meshes
 from ..contracts import RobotDescription, RobotState, ToolFrame
 from ..control import ControlCapabilities, JointControl, JointTarget, TcpControl
+from ..guarded_step import guarded_step
 from ..stations import STATION_ASSETS, TIANJI_MODELS as MODELS
 from ..urdf import URDFModel, xyz_rpy
 
@@ -117,6 +118,11 @@ class TianjiSimulation:
         self.lower = np.array([specs[n].lower for n in names]).reshape(2, 7)
         self.upper = np.array([specs[n].upper for n in names]).reshape(2, 7)
         self.velocity = np.minimum(np.pi, [float(joints[n].find('limit').attrib['velocity']) for n in names]).reshape(2, 7)
+        # This offline position servo bounds displacement per tick and can reverse
+        # velocity on the next tick. Its finite-difference envelope follows from
+        # |v| <= vmax: |v1-v0| / dt <= 2*vmax/dt, |a1-a0| / dt <= 4*vmax/dt².
+        self.acceleration = 2 * self.velocity / self.period
+        self.jerk = 2 * self.acceleration / self.period
         self.duration = 3.
         self.time = 0.
         self.targets = {}
@@ -132,6 +138,7 @@ class TianjiSimulation:
         self.failed_trajectory = None
 
         self.q = np.zeros_like(HOME)
+        self.reference = self.q.copy()
         self.submit(JointTarget('both', dict(zip(names, HOME.ravel(), strict=True))))
         for _ in range(self.trajectory.ticks):
             self.step()
@@ -188,64 +195,102 @@ class TianjiSimulation:
         # The peak slope of the SDK's quintic minimum-jerk curve is 1.875.
         duration = max(self.duration, float(np.max(1.875 * np.abs(goal - self.q) / self.velocity)))
         self.targets.clear()
+        self.reference = self.q.copy()
         self.trajectory = JointTrajectory(self.q.copy(), goal, int(np.ceil(duration / self.period)))
         self.trajectory_sequence += 1
 
-    def _cartesian_candidate(self):
-        candidate = self.q.copy()
+    def _cartesian_reference(self, goals):
+        candidate = self.reference.copy()
         for index, side in enumerate(SIDES):
-            if side not in self.targets:
+            if side not in goals:
                 continue
-            current = self._tcp(index).ravel()
-            target = np.linalg.solve(self.world_from_base[side], self.targets[side]).ravel()
+            current = np.asarray(self.kinematics.forward_kinematics(index, self.reference[index])).ravel()
+            target = goals[side]
             linear = self.interpolation.pose_translation_distance(current, target)
             angular = self.interpolation.pose_angular_distance(current, target)
             duration = max(self.period, linear / self.tcp_linear_limit, angular / self.tcp_angular_limit)
             waypoint = self.interpolation.interpolate_pose(current, target, self.period / duration)
             max_step = self.period * self.velocity[index]
-            result = self.kinematics.solve(index, waypoint, self.q[index], max_step)
+            result = self.kinematics.solve(index, waypoint, self.reference[index], max_step)
             if not result['success']:
                 self.ik_failures += 1
                 self._reject_target('IK 拒绝目标，双臂保持。可直接拖回或提交新目标。')
                 return None
-            delta = np.asarray(result['q']) - self.q[index]
+            delta = np.asarray(result['q']) - self.reference[index]
             # Preserve the IK direction when a joint reaches its per-tick speed limit.
             candidate[index] += delta / max(1., np.max(np.abs(delta) / max_step))
         self.ik_successes += 1
         return candidate
 
-    def _certify(self, candidate):
-        from xense_roboguard import ArmInput, StepStatus
+    def _guard_inputs(self, goals):
+        from xense_roboguard import ArmInput
 
         inputs = []
-        for i, q in enumerate(self.q):
+        plan = self.trajectory
+        for i, side in enumerate(SIDES):
             arm = ArmInput()
-            arm.active = bool(np.any(q != candidate[i]))
-            arm.q = arm.reference = q
-            arm.joint_mode = True
+            arm.active = side in goals if plan is None else bool(np.any(plan.start[i] != plan.goal[i]))
+            arm.pending = False  # Set once this tick's planner has produced a reference.
+            arm.q, arm.reference = self.q[i], self.reference[i]
+            arm.joint_mode = plan is not None
             arm.joint_lower, arm.joint_upper = self.lower[i], self.upper[i]
+            arm.joint_motion_limits = True
             arm.max_velocity = self.velocity[i]
+            arm.max_acceleration, arm.max_jerk = self.acceleration[i], self.jerk[i]
+            if side in goals:
+                arm.goal = goals[side]
             inputs.append(arm)
-        guard = self.station.guard
-        context = guard.begin_tick(inputs, self.period)
-        result = guard.certify_step(context, inputs, candidate)
+        return inputs
+
+    def _advance(self, reference):
+        # Advance the published joints toward the projected reference, preserving
+        # the direction of each arm's step if its velocity bound is reached.
+        reference = np.asarray(reference)
+        delta = reference - self.q
+        scale = np.maximum(1., np.max(np.abs(delta) / (self.velocity * self.period), axis=1))
+        return np.where((scale == 1.)[:, None], reference, self.q + delta / scale[:, None])
+
+    def _intercept(self, requested, accepted):
+        # Report the requested segment separately from the nearest pair at the
+        # accepted position. A fresh command starts from the certified sample.
+        self.rejected_path = self.station.check_joint_path(self.q, requested)
+        self.last_collision = self.station.check(accepted, cutoff=self.station.collision.detection_distance)
+        self.failed_trajectory = self.trajectory_sequence if self.trajectory else None
+        self.holds += 1
+        self._reject_target('RoboGuard 已拦停上个目标。可直接拖回或提交新的安全目标。')
+
+    def _guarded_step(self, goals):
+        from xense_roboguard import StepStatus
+
+        inputs = self._guard_inputs(goals)
+
+        def plan_reference(items):
+            reference = self._plan_reference(goals)
+            if reference is None:
+                return False
+            for item, target in zip(items, reference, strict=True):
+                item.pending = item.active and (not np.array_equal(target, item.reference)
+                                                or not np.array_equal(target, item.q))
+                item.reference = target
+            return True
+
+        context, projected, result = guarded_step(
+            self.station.guard, inputs, self.period, plan_reference, self._advance
+        )
+        if context.hold:
+            self._intercept(self.q, self.q)
+            return self.q
+        if result is None:  # IK or joint bounds rejected the new command.
+            return None
         if result.status not in (StepStatus.SAFE, StepStatus.RETREAT, StepStatus.INTERCEPTED_HOLD):
             raise RuntimeError(f'未支持的 RoboGuard 检查结果 {result.status}')
-        if result.status == StepStatus.INTERCEPTED_HOLD:
-            # The minimum clearance at the accepted position can belong to a different pair.
-            # Ask about the proposed segment separately when reporting a stop to the operator.
-            self.rejected_path = self.station.check_joint_path(self.q, candidate)
-            self.last_collision = self.station.check(result.q, cutoff=self.station.collision.detection_distance)
-            self.failed_trajectory = self.trajectory_sequence if self.trajectory else None
-            self.holds += 1
-            # Discard the intercepted plan. A fresh command will start from result.q
-            # and pass through the same whole-step certificate. Faults still latch.
-            self._reject_target('RoboGuard 已拦停上个目标。可直接拖回或提交新的安全目标。')
-        return np.asarray(result.q)
+        accepted = np.asarray(result.q)
+        if result.status == StepStatus.INTERCEPTED_HOLD or any(projected.held):
+            self._intercept([item.reference for item in inputs], accepted)
+        self.reference = np.asarray(projected.reference) if self.targets else accepted.copy()
+        return accepted
 
-    def step(self):
-        """Advance exactly one simulation tick. Reads and command submission never advance time."""
-        self.time += self.period
+    def _plan_reference(self, goals):
         plan = self.trajectory
         if plan is not None:
             plan.index = min(plan.index + 1, plan.ticks)
@@ -256,24 +301,38 @@ class TianjiSimulation:
                 # Roundoff near a legal endpoint must stay within the requested segment.
                 candidate = np.clip(plan.start + alpha * (plan.goal - plan.start),
                                     np.minimum(plan.start, plan.goal), np.maximum(plan.start, plan.goal))
-        elif self.targets:
-            candidate = self._cartesian_candidate()
+        else:
+            candidate = self._cartesian_reference(goals)
             if candidate is None:
                 return
-        else:
-            return
         if not np.isfinite(candidate).all():
             self._hold('候选位置含非有限数值，双臂已保持。请停止并同步反馈')
             return
         if (candidate < self.lower).any() or (candidate > self.upper).any():
             self._reject_target('目标超出关节限位，双臂保持。可直接拖回或提交新目标。')
             return
-        if self.station and np.any(candidate != self.q):
+        return candidate
+
+    def step(self):
+        """Advance exactly one simulation tick. Reads and command submission never advance time."""
+        self.time += self.period
+        plan = self.trajectory
+        if plan is None and not self.targets:
+            return
+        goals = {side: np.linalg.solve(self.world_from_base[side], target).ravel()
+                 for side, target in self.targets.items()}
+        if self.station:
             try:
-                candidate = self._certify(candidate)
+                candidate = self._guarded_step(goals)
             except (RuntimeError, ValueError) as exc:
                 self._hold(f'RoboGuard 检查失败，双臂已保持 · {exc}')
                 raise
+        else:
+            candidate = self._plan_reference(goals)
+            if candidate is not None:
+                self.reference = candidate.copy()
+        if candidate is None:
+            return
         self.q = candidate.copy()
         if (self.trajectory is not None and plan.index == plan.ticks
                 and np.allclose(self.q, plan.goal, atol=1e-10, rtol=0)):
@@ -281,12 +340,14 @@ class TianjiSimulation:
             self.completed = self.trajectory_sequence
 
     def _reject_target(self, message):
+        self.reference = self.q.copy()
         self.trajectory = None
         self.targets.clear()
         self.rejections += 1
         self.last_rejection = message
 
     def _hold(self, reason):
+        self.reference = self.q.copy()
         self.trajectory = None
         self.targets.clear()
         self.hold_reason = reason
