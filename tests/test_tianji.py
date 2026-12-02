@@ -86,6 +86,24 @@ def test_joint_trajectory_can_land_on_urdf_limit():
         sim.close()
 
 
+def test_wuji_wrist_jog_reaches_goal_with_station_protection():
+    sim = TianjiSimulation('tianji-wuji')
+    try:
+        sim.duration = .75
+        left = sim.q[0].copy()
+        left[5] = np.deg2rad(-25)
+        sim.submit(JointTarget('left', dict(zip(GROUPS['left'], left, strict=True))))
+        for _ in range(100):
+            sim.step()
+            if sim.trajectory is None:
+                break
+        assert sim.station is not None and sim.station.check(sim.q).safe
+        assert not sim.hold_reason and sim.holds == 0
+        np.testing.assert_allclose(sim.q[0], left, atol=1e-8)
+    finally:
+        sim.close()
+
+
 def test_explicit_off_is_visible_and_bad_profile_cannot_start(tmp_path):
     sim = TianjiSimulation(collision_profile='off')
     try:

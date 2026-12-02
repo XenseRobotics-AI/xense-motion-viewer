@@ -231,7 +231,7 @@ class TianjiSimulation:
             # The minimum clearance at the accepted position can belong to a different pair.
             # Ask about the proposed segment separately when reporting a stop to the operator.
             self.rejected_path = self.station.check_joint_path(self.q, candidate)
-            self.last_collision = self.station.collision.result(result.clearance)
+            self.last_collision = self.station.check(result.q, cutoff=self.station.collision.detection_distance)
             self.failed_trajectory = self.trajectory_sequence if self.trajectory else None
             self.holds += 1
             self._hold('RoboGuard 已拦停双臂，请停止并同步反馈后提交新的安全目标')
@@ -260,7 +260,11 @@ class TianjiSimulation:
             self._hold('候选位置超出关节限位，双臂已保持。请停止并同步反馈')
             return
         if self.station and np.any(candidate != self.q):
-            candidate = self._certify(candidate)
+            try:
+                candidate = self._certify(candidate)
+            except (RuntimeError, ValueError) as exc:
+                self._hold(f'RoboGuard 检查失败，双臂已保持 · {exc}')
+                raise
         self.q = candidate.copy()
         if (self.trajectory is not None and plan.index == plan.ticks
                 and np.allclose(self.q, plan.goal, atol=1e-10, rtol=0)):

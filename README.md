@@ -29,7 +29,7 @@ python -m pip install -r requirements-qt.txt
 xmv-qt --station tianji-wuji
 ```
 
-已有检出执行 `git pull --ff-only` 和 `GIT_LFS_SKIP_SMUDGE=1 git submodule update --init --recursive`，再运行安装命令。复用旧环境且替换了同版本 wheel 时，按维护说明强制重装。[wheel 清单、校验和更新方法](vendor/README.md)
+已有工作树可在当前分支执行 `GIT_LFS_SKIP_SMUDGE=1 git submodule update --init --recursive`，再从创建或激活虚拟环境开始安装。复用旧环境且替换了同版本 wheel 时，按维护说明强制重装。[wheel 清单、校验和更新方法](vendor/README.md)
 
 ## 模型与控制
 

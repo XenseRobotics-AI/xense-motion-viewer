@@ -87,6 +87,16 @@ def drive(directory, record=False):
             evidence['right_J7_deg'] = float(np.rad2deg(q()[1, 6]))
             np.testing.assert_allclose(np.rad2deg(q()[0]), home[0], atol=.01)
 
+            # Reproduce the safe wrist jog that the old self-collision hull rejected.
+            controls.duration.setValue(.75)
+            left_j6 = w.left_joints.controls[5].spin
+            left_j6.setValue(-25.)
+            until(lambda: abs(np.rad2deg(q()[0, 5]) + 25.) < .005 and sim.trajectory is None)
+            assert sim.holds == 0 and sim.station.check(q()).safe
+            evidence['left_J6_safe_jog_deg'] = float(np.rad2deg(q()[0, 5]))
+            left_j6.setValue(0.)
+            until(lambda: abs(q()[0, 5]) < .0001 and sim.trajectory is None)
+
             w.tabs.setCurrentIndex(1)
             for side in ('left', 'right'):
                 click('stop')
