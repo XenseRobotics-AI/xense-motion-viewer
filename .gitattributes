@@ -1,0 +1,2 @@
+# RoboGuard checks the exact bytes of the station URDF.
+src/xense_motion_viewer/assets/stations/**/*.urdf -text -whitespace

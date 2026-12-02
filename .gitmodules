@@ -1,0 +1,4 @@
+[submodule "third_party/xense-description"]
+	path = third_party/xense-description
+	url = ../xense-description.git
+	shallow = true

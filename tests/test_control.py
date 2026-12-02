@@ -165,7 +165,7 @@ assert not blocked.intersection(sys.modules)
 try:
     _simulation(SimpleNamespace())
 except RuntimeError as exc:
-    assert 'current-production-source' in str(exc) and 'README.md' in str(exc)
+    assert 'pip install -r requirements-qt.txt' in str(exc)
     assert isinstance(exc.__cause__, ModuleNotFoundError)
 else:
     raise AssertionError('missing Elite should fail with installation diagnostic')

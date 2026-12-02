@@ -1,0 +1,92 @@
+{
+  "type": "bi_elite_cs66_rt",
+  "left_start_position_rad": [
+    -1.3963,
+    -0.5236,
+    1.5708,
+    -0.5236,
+    1.5708,
+    -0.7854
+  ],
+  "right_start_position_rad": [
+    -1.7453,
+    -2.618,
+    -1.5708,
+    -2.618,
+    -1.5708,
+    -0.7854
+  ],
+  "max_lin_speed": 0.25,
+  "max_ang_speed": 1.0,
+  "native_cartesian_motion_limits": true,
+  "native_max_linear_acceleration": 5.0,
+  "native_max_angular_acceleration": 10.0,
+  "native_max_linear_jerk": 1000.0,
+  "native_max_angular_jerk": 2500.0,
+  "native_joint_motion_limits": true,
+  "native_preserve_configuration": true,
+  "native_configuration_margin": 0.05235987755982989,
+  "native_configuration_joint_span": 3.140592653589793,
+  "native_boundary_orientation_tolerance": 0.01,
+  "native_max_joint_velocity": [
+    2.6,
+    2.6,
+    3.1,
+    3.1,
+    3.1,
+    3.1
+  ],
+  "native_max_joint_acceleration": [
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0
+  ],
+  "native_max_joint_jerk": [
+    5000.0,
+    5000.0,
+    5000.0,
+    5000.0,
+    5000.0,
+    5000.0
+  ],
+  "native_max_target_translation_jump": 0.5,
+  "native_max_target_rotation_jump": 1.5,
+  "native_max_target_joint_jump": 0.3,
+  "native_collision_profile": null,
+  "native_collision_gripper_calibration": {
+    "left": {
+      "left_tool_taccap_right_finger_joint": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.5047492196767601
+        ]
+      ]
+    },
+    "right": {
+      "right_tool_taccap_right_finger_joint": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.5047492196767601
+        ]
+      ]
+    }
+  },
+  "native_collision_gripper_max_age_s": 0.1,
+  "native_collision_gripper_publish_hz": 100.0,
+  "native_contact_monitor": null,
+  "source": {
+    "path": "recipes/teleop/bi_elite_cs66_rt/diagonal-07-taccap.yaml",
+    "sha256": "4cc974b644c615a9f0033771944bedf9c08f40cec6118054f815f2a5669b3782"
+  }
+}

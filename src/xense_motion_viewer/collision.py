@@ -12,12 +12,39 @@ read from the loaded assembly.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
+import pinocchio as pin
 
-from libpyelite.sim import StationSimulation
+from libpyelite.assembly import Assembly, AssemblyModel
+from libpyelite.control_profile import native_config
+from libpyelite.sim import Simulation, StationSimulation
 from xense_roboguard import Arm, ArmInput, Station
+
+from .stations import STATION_ASSETS
+
+
+class _EliteAssembly(Assembly):
+    """Use the SDK's calibrated frame accessors with XMV's station assets."""
+
+    def __init__(self, name, end_effector=None):
+        catalog = json.loads((STATION_ASSETS / "elite-catalog.json").read_text())
+        for entry in catalog["models"]:
+            if end_effector is not None and end_effector != entry["end_effector"]:
+                continue
+            if name in (entry["id"], *entry["aliases"]) or (end_effector and name == entry["station"]):
+                break
+        else:
+            raise ValueError(f"Unsupported Elite model: {name!r}, end_effector={end_effector!r}")
+        self.model = AssemblyModel(**entry)
+        self.name = self.model.id
+        self.station = self.model.station
+        self.end_effector = self.model.end_effector
+        self.root = STATION_ASSETS / self.model.directory
+        self.metadata = json.loads((self.root / "control.json").read_text())
+        self.urdf = self.root / self.metadata["assembly_urdf"]
 
 
 def _result_text(result):
@@ -38,7 +65,32 @@ class GuardedStationSimulation(StationSimulation):
 
     def __init__(self, station=None, initial_q=None, tool=None, settings=None,
                  collision_profile=None, *, end_effector=None, hardware_test_mode=False):
-        super().__init__(station, initial_q, tool, settings, end_effector=end_effector)
+        requested = (settings or {}).get("native_assembly")
+        self.assembly = _EliteAssembly(station or requested or "diagonal-08", end_effector)
+        if requested and _EliteAssembly(requested).name != self.assembly.name:
+            raise ValueError("Selected model and recipe native_assembly must agree")
+        self.urdf_path = self.assembly.urdf
+        self.model = pin.buildModelFromUrdf(str(self.urdf_path))
+        self.indices = {
+            side: [self.model.joints[self.model.getJointId(f"{side}_{joint}")].idx_q for joint in self.joint_names]
+            for side in ("left", "right")
+        }
+        self.settings = (json.loads((self.assembly.root / "simulation_profile.json").read_text())
+                         if settings is None else settings)
+        self.configs = {side: native_config(self.settings, side, self.assembly, tool) for side in self.indices}
+        self.arms = {
+            side: Simulation(cfg.model_path, self.settings.get(f"{side}_start_position_rad",
+                                                               self.assembly.initial_pose(side)),
+                             np.asarray(cfg.tool).reshape(4, 4), cfg.ik, cfg.planner)
+            for side, cfg in self.configs.items()
+        }
+        self.joint_limits = np.concatenate([
+            np.column_stack((arm.model.lower_limits, arm.model.upper_limits)) for arm in self.arms.values()
+        ])
+        if initial_q is not None:
+            self.reset(initial_q)
+        self.home_q = self.q.copy()
+        self.home_q.setflags(write=False)
         self.collision = None
         self.guard = None
         self.collision_error = None

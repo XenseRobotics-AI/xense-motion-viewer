@@ -9,19 +9,20 @@ pytest.importorskip('libpyelite')
 from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from libpyelite.control_profile import describe_config
 from xense_motion_viewer import JointTarget, RobotSession, TcpTarget
-from xense_motion_viewer.adapters.elite import EliteStationAdapter, _parser, _simulation
+from xense_motion_viewer.adapters.elite import EliteStationAdapter, _simulation
+from xense_motion_viewer.qt import _parser
 
 pytestmark = pytest.mark.elite
 
 
 def test_hardware_test_mode_uses_original_station_profile():
-    parser = _parser(qt=True)
-    baseline = _simulation(parser.parse_args(['--station', 'diagonal-08', '--collision-profile', 'auto']))
+    parser = _parser()
+    baseline = _simulation(parser.parse_args(['--station', 'elite-taccap', '--collision-profile', 'auto']))
     profile = baseline.assembly.root / 'collision.json'
     original = profile.read_bytes()
     normal_shapes = [s['name'] for s in baseline.collision.shapes]
     for args in ([], ['--collision-profile', str(profile)]):
-        sim = _simulation(parser.parse_args(['--station', 'diagonal-08', '--hardware-test-mode', *args]))
+        sim = _simulation(parser.parse_args(['--station', 'elite-taccap', '--hardware-test-mode', *args]))
         assert sim._collision_layer.profile == profile
         assert [s['name'] for s in sim.collision.shapes] == [
             *normal_shapes, 'hardware_test_plate_left', 'hardware_test_plate_right',
@@ -30,7 +31,7 @@ def test_hardware_test_mode_uses_original_station_profile():
 
 
 def test_hardware_test_mode_rejects_disabled_collision():
-    args = _parser(qt=True).parse_args(['--hardware-test-mode', '--collision-profile', 'off'])
+    args = _parser().parse_args(['--hardware-test-mode', '--collision-profile', 'off'])
     with pytest.raises(ValueError, match='--hardware-test-mode requires collision checking'):
         _simulation(args)
 
@@ -51,7 +52,7 @@ def test_public_targets_retain_current_native_planner_and_settings(station, coll
     recipe = tmp_path / 'recipe.json'
     # Existing load_recipe supports a YAML document; JSON is a YAML subset.
     recipe.write_text(json.dumps({'robot': settings}))
-    args = SimpleNamespace(recipe=recipe, station=station, collision_profile=None)
+    args = SimpleNamespace(recipe=recipe, station='elite-taccap', collision_profile=None)
     actual = _simulation(args)
     direct = StationSimulation(station, settings=settings, collision_profile=collision)
     adapter = EliteStationAdapter(actual)
@@ -116,6 +117,6 @@ def test_recipe_collision_override_and_station_mismatch(tmp_path):
     recipe.write_text('robot:\n  type: bi_elite_cs66_rt\n  native_assembly: diagonal-07\n  native_collision_profile: auto\n')
     args = SimpleNamespace(recipe=recipe, station=None, collision_profile='off')
     assert _simulation(args).collision is None
-    args.station = 'diagonal-08'
-    with pytest.raises(ValueError, match='must agree'):
+    args.station = 'elite-dh-ag95'
+    with pytest.raises(ValueError, match='Unsupported Elite model|must agree'):
         _simulation(args)

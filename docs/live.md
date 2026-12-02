@@ -88,6 +88,8 @@ Task Timeline 是运行事件列表，不推测语义阶段、成功率或任务
 
 ## xense-openpi 接入
 
+当前在线接入为 Elite。xense-openpi 的 `EliteVisualizationAdapter` 将策略动作和 SDK 反馈映射到 XMV 的公共类型，`VisualizationSession` 负责采样和发布，XMV 负责显示和 RRD 录制。将来接入天机时，在 xense-openpi 增加对应的动作、关节和坐标系映射即可复用同一显示接口。天机当前在本仓库提供 Qt 离线仿真。
+
 `VisualizationSession` 保留独立 SDK 状态采样线程，Elite 适配器仍直接读取 RTSI 与夹爪缓存，不调用 `get_observation()`。
 图像从原 `raw_obs` 在模型筛选之前取出，主路径只发布引用，不再次读取相机。
 `enable_tactile` 继续决定设备采集；显示开关不改设备开关、`robot.cameras` 或连接判定。

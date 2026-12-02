@@ -14,6 +14,7 @@ import numpy as np
 from ..collision_geometry import collision_meshes
 from ..contracts import RobotDescription, RobotState, ToolFrame
 from ..control import ControlCapabilities, JointControl, JointTarget, RobotSession, TcpControl, TcpTarget
+from ..stations import add_station_arguments
 from ..rerun_compat import connect_viewer
 
 
@@ -552,50 +553,6 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
     return app, window
 
 
-def _add_model_arguments(parser, qt=False):
-    from libpyelite.assembly import available_models
-    models = available_models()
-    stations = {name for m in models for name in (m.id, m.station)}
-    labels = [f'{m.id}: {m.label}' for m in models]
-    if qt:
-        from .tianji import MODELS
-        stations.update(MODELS)
-        parser.add_argument('--model', dest='station', choices=sorted(stations | {'elite'}), help='Select a station')
-        parser.add_argument('--tianji-python', type=Path, help='Interpreter for the native Tianji SDK')
-        parser.add_argument('--assembly', type=Path, help='Tianji assembly directory')
-        labels.extend(f'{key}: {label}' for key, label in MODELS.items())
-    parser.add_argument('--station', choices=sorted(stations))
-    parser.add_argument('--end-effector', choices=sorted({m.end_effector for m in models}),
-                        help='End effector for the station; existing station names default to TacCap')
-    parser.add_argument('--hardware-test-mode', action='store_true',
-                        help='Enable RoboGuard virtual test plates in the offline station')
-    parser.add_argument('--list-models', action='version',
-                        version='\n'.join(labels))
-
-
-def _parser(qt=False):
-    parser = argparse.ArgumentParser(description='Offline station simulation with Rerun output' if qt else
-                                     'Offline production Elite simulation with Rerun output',
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    _add_model_arguments(parser, qt=qt)
-    parser.add_argument('--recipe', type=Path)
-    parser.add_argument('--collision-profile', help='auto, a profile JSON, or off; same semantics as elite-ik-sim')
-    parser.add_argument('--instance-id', default='elite_station')
-    parser.add_argument('--save', type=Path, required=not qt)
-    if qt:
-        parser.add_argument('--display-hz', type=int, choices=(30, 60), default=30,
-                            help='Maximum display update frequency (default: 30 Hz)')
-        parser.add_argument('--no-viewer', action='store_true')
-        parser.add_argument('--no-show', action='store_true', help='Exercise public command/Qt callbacks and exit')
-        parser.add_argument('--port', type=int, default=9876)
-        parser.add_argument('--xyz-range', type=float, default=0.3)
-    else:
-        parser.add_argument('--show-collision', action='store_true')
-        parser.add_argument('--steps', type=int, default=100)
-        parser.add_argument('--jog-m', type=float, default=0.0, help='Optional small world-X target delta for one arm')
-    return parser
-
-
 def _simulation(args):
     try:
         from libpyelite.sim import load_recipe
@@ -603,13 +560,17 @@ def _simulation(args):
         from xense_motion_viewer.collision import GuardedStationSimulation
     except ImportError as exc:
         raise RuntimeError(
-            'Elite requires the current-production-source libpyelite wheel, xense-roboguard, and their '
-            'dependencies. See README.md installation: install both wheels, '
-            'then python -m pip install -e ".[elite,rerun,qt]" from the repository. '
-            f'A same-version older wheel is insufficient. Original import error: {exc}'
+            'Elite dependencies are missing or incompatible. Set XMV_WHEEL_DIR as described in the README, then run '
+            f'python -m pip install -r requirements-qt.txt. Original import error: {exc}'
         ) from exc
     settings = None if args.recipe is None else load_recipe(args.recipe)
-    station = args.station or (settings or {}).get('native_assembly', 'diagonal-08')
+    station = (settings or {}).get('native_assembly') or 'diagonal-08'
+    end_effector = getattr(args, 'end_effector', None)
+    if args.station:
+        selected = args.station.removeprefix('elite-')
+        if end_effector and end_effector != selected:
+            raise ValueError('--end-effector must agree with --station')
+        end_effector = selected
     collision = args.collision_profile
     if collision is None:
         collision = (settings or {}).get('native_collision_profile')
@@ -619,7 +580,7 @@ def _simulation(args):
             raise ValueError('--hardware-test-mode requires collision checking; select auto or a collision profile')
         collision = None
     return GuardedStationSimulation(station, settings=settings, collision_profile=collision,
-                                    end_effector=getattr(args, 'end_effector', None), hardware_test_mode=test_mode)
+                                    end_effector=end_effector, hardware_test_mode=test_mode)
 
 
 def _open_recording_viewer(recording, port, *, prepare=None):
@@ -692,7 +653,16 @@ def _recording(path, *, viewer_port=None, application_id='xense-motion-viewer-el
 
 
 def record_main(argv=None):
-    parser = _parser()
+    parser = argparse.ArgumentParser(description='Offline Elite recording',
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_station_arguments(parser)
+    parser.add_argument('--recipe', type=Path)
+    parser.add_argument('--collision-profile', help='auto, a profile JSON, or off; same semantics as elite-ik-sim')
+    parser.add_argument('--instance-id', default='elite_station')
+    parser.add_argument('--save', type=Path, required=True)
+    parser.add_argument('--show-collision', action='store_true')
+    parser.add_argument('--steps', type=int, default=100)
+    parser.add_argument('--jog-m', type=float, default=0.0, help='Optional small world-X target delta for one arm')
     args = parser.parse_args(argv)
     if args.steps < 0 or not np.isfinite(args.jog_m):
         parser.error('--steps must be nonnegative and --jog-m finite')

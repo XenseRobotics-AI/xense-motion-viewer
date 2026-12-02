@@ -14,7 +14,9 @@ pytest.importorskip('_tianji_roboguard_filter')
 
 from xense_motion_viewer.adapters.tianji import GROUPS, MODELS, SIDES, TianjiSimulation
 from xense_motion_viewer.control import JointTarget
+from xense_motion_viewer.stations import STATION_ASSETS
 from xense_motion_viewer.urdf import URDFModel
+from xense_description.assets import ASSET_ROOT
 
 
 @pytest.mark.parametrize('model', MODELS)
@@ -33,6 +35,11 @@ def test_feedback_in_station_frame_and_named_joint_order(model):
         state = sim.snapshot()
         np.testing.assert_allclose([state.joint_positions[n] for n in names], [*left, *right], atol=.0003)
         desc = sim.describe()
+        source = STATION_ASSETS / 'tianji-bare' if model == 'tianji-bare' else ASSET_ROOT
+        assert desc.urdf_path.is_relative_to(source)
+        if sim.station:
+            assert sim.station.urdf == desc.urdf_path
+            assert sim.station.profile.is_file()
         urdf = URDFModel(desc)
         links = urdf.link_transforms(state.joint_positions)
         for side, suffix in zip(SIDES, ('L', 'R'), strict=True):
@@ -126,33 +133,3 @@ def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
         assert set(sim.targets) == {'right'}
     finally:
         window.close()
-
-
-def test_picker_explains_an_incomplete_python(tmp_path, monkeypatch):
-    import venv
-    pytest.importorskip('PySide6')
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication, QComboBox, QDialogButtonBox, QMessageBox
-    from xense_motion_viewer.qt import main
-
-    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
-    monkeypatch.setenv('PYTHONPATH', str(Path(__file__).resolve().parents[1] / 'src'))
-    venv.EnvBuilder(symlinks=True, with_pip=False).create(tmp_path)
-    python = tmp_path / 'bin' / 'python'
-    app = QApplication.instance() or QApplication([])
-    messages = []
-    def read_dialog():
-        dialog = app.activeModalWidget()
-        if isinstance(dialog, QMessageBox):
-            messages.append(dialog.text())
-            dialog.accept()
-    def select_wuji():
-        picker = app.activeModalWidget()
-        combo = picker.findChild(QComboBox)
-        combo.setCurrentIndex(combo.findData('tianji-wuji'))
-        QTimer.singleShot(0, read_dialog)
-        picker.findChild(QDialogButtonBox).button(QDialogButtonBox.Open).click()
-
-    QTimer.singleShot(0, select_wuji)
-    assert main(['--no-viewer', '--tianji-python', str(python)]) == 1
-    assert len(messages) == 1 and str(python) in messages[0] and 'numpy' in messages[0]

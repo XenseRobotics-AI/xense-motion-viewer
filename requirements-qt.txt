@@ -1,0 +1,6 @@
+-e ./third_party/xense-description
+-e .[elite,tianji,qt,rerun]
+${XMV_WHEEL_DIR}/libpyelite-0.1.0-cp312-cp312-linux_x86_64.whl
+${XMV_WHEEL_DIR}/libpytianji-0.1.4-cp312-cp312-linux_x86_64.whl
+${XMV_WHEEL_DIR}/xense_roboguard-0.2.0-4-cp312-cp312-linux_x86_64.whl
+${XMV_WHEEL_DIR}/lerobot_tianji_roboguard_filter-0.1.0+rg0.2.0-cp312-cp312-linux_x86_64.whl

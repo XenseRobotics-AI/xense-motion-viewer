@@ -8,6 +8,7 @@ import numpy as np
 from ..collision_geometry import collision_meshes
 from ..contracts import RobotDescription, RobotState, ToolFrame
 from ..control import ControlCapabilities, JointControl, JointTarget, TcpControl
+from ..stations import STATION_ASSETS, TIANJI_MODELS as MODELS
 from ..urdf import URDFModel, xyz_rpy
 
 
@@ -15,18 +16,13 @@ SIDES = ('left', 'right')
 GROUPS = {side: tuple(f'Joint{i}_{suffix}' for i in range(1, 8))
           for side, suffix in zip(SIDES, ('L', 'R'), strict=True)}
 HOME = np.deg2rad([[90, -60, -90, -90, 60, 0, 0], [-90, -60, 90, -90, -60, 0, 0]])
-MODELS = {
-    'tianji-wuji': 'Tianji M6-40 · Wuji Hand 2',
-    'tianji-taccap': 'Tianji M6-40 · TacCap',
-    'tianji-bare': 'Tianji M6-40 · Bare flange',
-}
 
 
-def _assembly_path(model, assembly, sdk_root):
+def _assembly_path(model, assembly):
     if model == 'tianji-bare':
         if assembly is not None:
-            raise ValueError('Bare flange uses the libpytianji URDF')
-        return sdk_root / 'urdf' / 'marvin_m6.urdf'
+            raise ValueError('Bare flange uses the XMV tianji-bare station')
+        return STATION_ASSETS / model / 'urdf' / 'marvin_m6.urdf'
     variant = 'wujihand2' if model == 'tianji-wuji' else 'taccap'
     if assembly is not None:
         return Path(assembly) / 'urdf' / f'humanoid-tianji-m6ccs-{variant}.urdf'
@@ -34,12 +30,11 @@ def _assembly_path(model, assembly, sdk_root):
     return get_assembly_urdf(f'assembly.humanoid_tianji_m6ccs_{variant}')
 
 
-def _guarded_station(urdf, profile, tools):
+def _guarded_station(urdf, path, tools):
     from xense_roboguard import Arm, Station
 
     arms = tuple(Arm(side, GROUPS[side], f'Base_{suffix}', tools[side].parent_link,
                      tools[side].link_from_tool) for side, suffix in zip(SIDES, ('L', 'R'), strict=True))
-    path = urdf.parent.parent / 'collision' / 'collision.json' if profile == 'auto' else Path(profile)
     station = Station(urdf, path, arms)
     # Same hard-frame contract as lerobot.robots.tianji_arm.collision.open_wuji_station.
     required = {'worktable_link', 'al_stand_link', 'body_shell_link', 'l_wrist', 'r_wrist', 'l_mount', 'r_mount'}
@@ -57,7 +52,7 @@ class TianjiSimulation:
 
         self.label = MODELS[model]
         sdk_root = Path(sdk.__file__).parent
-        urdf = _assembly_path(model, assembly, sdk_root).resolve(strict=True)
+        urdf = _assembly_path(model, assembly).resolve(strict=True)
         # grasp_demo.yaml uses a -80 mm tool. TacCap's recipe uses the factory flange.
         tool_mm = -80.0 if model == 'tianji-wuji' else 0.0
         tool_kine = [0., 0., tool_mm, 0., 0., 0.]
@@ -71,7 +66,12 @@ class TianjiSimulation:
         if collision_profile == 'off':
             self.protection = 'RoboGuard 已手动关闭'
         elif model == 'tianji-wuji':
-            self.station = _guarded_station(urdf, collision_profile, tools)
+            profile = urdf.parent.parent / 'collision' / 'collision.json'
+            if collision_profile != 'auto':
+                profile = Path(collision_profile)
+            elif assembly is None and not profile.is_file():
+                profile = STATION_ASSETS / model / 'collision.json'
+            self.station = _guarded_station(urdf, profile, tools)
             self.protection = 'RoboGuard 已启用 · 臂、掌腕、相机与工位 · 活动手指不参与硬拦停'
         elif collision_profile == 'auto':
             self.protection = 'RoboGuard 不可用 · 此机型无配套碰撞配置'

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "xense-motion-viewer"
 version = "0.6.0"
-description = "Robot motion workbench with read-only live policy/state visualization and offline Elite tools"
+description = "Robot motion workbench with read-only live policy/state visualization and offline multi-station simulation"
 requires-python = ">=3.12"
 dependencies = ["numpy>=2,<3"]
 
@@ -15,19 +15,20 @@ Repository = "https://github.com/XenseRobotics-AI/xense-motion-viewer"
 [project.optional-dependencies]
 rerun = ["rerun-sdk==0.26.2", "trimesh==5.1.1", "pycollada==0.9.3", "pillow>=11"]
 elite = ["libpyelite==0.1.0", "xense-roboguard==0.2.0", "PyYAML>=6"]
-tianji = ["libpytianji==0.1.4", "lerobot-tianji-roboguard-filter==0.1.0", "xense-description"]
+tianji = ["libpytianji==0.1.4", "lerobot-tianji-roboguard-filter==0.1.0+rg0.2.0", "xense-roboguard==0.2.0", "xense-description==2026.10.27rc1"]
 qt = ["PySide6>=6.6,<7", "libpyelite==0.1.0"]
 test = ["pytest>=8"]
 
 [project.scripts]
 xmv-qt = "xense_motion_viewer.qt:main"
+xmv-policy = "xense_motion_viewer.adapters.elite_policy:main"
 xmv-elite-record = "xense_motion_viewer.adapters.elite:record_main"
 xmv-elite-qt = "xense_motion_viewer.adapters.elite:qt_main"
 xmv-elite-policy = "xense_motion_viewer.adapters.elite_policy:main"
 xmv-policy-replay = "xense_motion_viewer.adapters.elite_policy:replay_main"
 
 [tool.setuptools.package-data]
-xense_motion_viewer = ["assets/*.npz"]
+xense_motion_viewer = ["assets/*.npz", "assets/stations/**/*.json", "assets/stations/**/*.urdf", "assets/stations/**/*.stl", "assets/stations/**/*.STL", "assets/stations/**/*.dae"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

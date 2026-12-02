@@ -70,8 +70,8 @@ def repro_trace(simulation, metadata, *, side='left', angle=.08):
     """The deterministic collision regression, with explicit offline start pose."""
     if side not in simulation.arms or not np.isfinite(angle):
         raise ValueError('Invalid reproduction parameters')
-    if simulation.assembly.root.name != 'diagonal-08':
-        raise ValueError('这个离线反例使用 diagonal-08，请使用对应站点')
+    if simulation.assembly.name != 'diagonal-08-taccap':
+        raise ValueError('这个离线反例需要 elite-taccap 的 08 布局')
     q = simulation.home_q.copy()
     initial = np.array([-1.15, -.53, 1.45, -.62, 1.78, -.66])
     if side == 'right':
