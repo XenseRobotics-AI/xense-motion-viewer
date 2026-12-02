@@ -171,3 +171,63 @@ def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
         assert set(sim.targets) == {'right'}
     finally:
         window.close()
+
+
+def test_follow_keeps_grips_and_discards_stale_targets_on_collision(monkeypatch):
+    pytest.importorskip('PySide6')
+    from PySide6.QtWidgets import QApplication
+    from xense_motion_viewer.adapters.tianji_qt import TianjiControls
+
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    app = QApplication.instance() or QApplication([])
+    sim = TianjiSimulation()
+    controls = TianjiControls(sim)
+    controls.window.render_timer.stop()
+    try:
+        pose = sim.q[0].copy()
+        pose[0] = np.deg2rad(104.)
+        sim.submit(JointTarget('left', dict(zip(GROUPS['left'], pose, strict=True))))
+        for _ in range(sim.trajectory.ticks):
+            sim.step()
+
+        controls.window.tabs.setCurrentIndex(controls.follow_index)
+        follow = controls.follow
+        for side in SIDES:
+            follow.begin_grip(side)
+        def ticks(count):
+            for _ in range(count):
+                controls.refresh()
+
+        right_start = sim.snapshot().tcp_poses['right'][0, 3]
+        follow.move_hand('left', [0., 0., -.060])
+        ticks(55)
+        # The other hand still has an outstanding goal when the left is intercepted.
+        follow.move_hand('right', [.040, 0., 0.])
+        follow.angular_rates['right'][2] = .01
+        ticks(100)
+        assert 0 < sim.snapshot().tcp_poses['right'][0, 3] - right_start < .039
+        assert sim.holds == 1 and controls.window.tabs.isEnabled()
+        assert set(follow.anchors) == set(SIDES) and not follow.targets
+        assert not follow.angular_rates['right'].any()
+        accepted = sim.q.copy()
+        ticks(25)
+        np.testing.assert_array_equal(sim.q, accepted)
+        assert sim.holds == 1 and sim.station.check(sim.q).safe
+
+        follow.move_hand('left', [0., 0., -.010])
+        ticks(40)
+        assert sim.holds == 2 and sim.station.check(sim.q).safe
+        before = sim.snapshot().tcp_poses['left'][:3, 3].copy()
+        follow.move_hand('left', [0., 0., .005])
+        ticks(35)
+        np.testing.assert_allclose(sim.snapshot().tcp_poses['left'][:3, 3], before + [0., 0., .005], atol=.0003)
+        np.testing.assert_allclose(sim.q[1], accepted[1], atol=1e-10)
+        assert sim.holds == 2
+        follow.end_grip('right')
+        follow.begin_grip('right')
+        before = sim.snapshot().tcp_poses['right'][:3, 3].copy()
+        follow.move_hand('right', [.003, 0., 0.])
+        ticks(35)
+        np.testing.assert_allclose(sim.snapshot().tcp_poses['right'][:3, 3], before + [.003, 0., 0.], atol=.0003)
+    finally:
+        controls.window.close()

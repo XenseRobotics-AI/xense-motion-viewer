@@ -131,19 +131,26 @@ def drive(directory, record=False):
             evidence['preflight'] = w.receipt_status.text()
             click('fk_left')
             until(lambda: '拦停 #' in controls.collision)
-            assert sim.hold_reason and done() == prior and not w.tabs.isEnabled()
+            assert not sim.hold_reason and done() == prior and w.tabs.isEnabled()
             accepted = q()
             until(lambda: np.max(np.abs(q() - accepted)) < .0002)
             assert sim.station.check(q()).safe
-            assert not w.home_button.isEnabled()
-            click('fk_right')
+            assert w.home_button.isEnabled()
             QTest.qWait(120)
-            np.testing.assert_allclose(q(), accepted, atol=.0002)
+            np.testing.assert_array_equal(q(), accepted)
+            # Keep the intercepted arm still while moving the other directly.
+            right_goal = accepted[1].copy()
+            right_goal[6] += np.deg2rad(1.)
+            w.right_joints.set_q(right_goal)
+            click('fk_right')
+            seq = sim.trajectory_sequence
+            until(lambda: done() == seq)
+            np.testing.assert_allclose(q()[0], accepted[0], atol=1e-10)
+            np.testing.assert_allclose(q()[1], right_goal, atol=.0003)
             evidence['hold'] = dict(pair=controls.collision, accepted_deg=np.rad2deg(accepted).round(5).tolist(),
                                     clearance_mm=sim.station.check(q()).clearance*1000)
             w.grab().save(str(directory / 'tianji-shared-hold.png'))
-            click('stop')
-            controls.duration.setValue(3.)
+            controls.duration.setValue(1.)
             for fraction in (.15, 1.):
                 retreat = accepted[0] + fraction * (before[0] - accepted[0])
                 w.left_joints.set_q(retreat)

@@ -135,6 +135,8 @@ class TianjiSimulation:
             self.step()
             if self.trajectory is None:
                 break
+        if self.holds:
+            raise RuntimeError('RoboGuard 拦停天机启动轨迹，未到达 Home')
         if self.hold_reason or not np.allclose(self.q, HOME, atol=1e-8, rtol=0):
             raise RuntimeError(f'天机启动轨迹未到达 Home · {self.hold_reason}')
         self.time = 0.
@@ -225,7 +227,7 @@ class TianjiSimulation:
         guard = self.station.guard
         context = guard.begin_tick(inputs, self.period)
         result = guard.certify_step(context, inputs, candidate)
-        if result.status not in (StepStatus.SAFE, StepStatus.INTERCEPTED_HOLD):
+        if result.status not in (StepStatus.SAFE, StepStatus.RETREAT, StepStatus.INTERCEPTED_HOLD):
             raise RuntimeError(f'未支持的 RoboGuard 检查结果 {result.status}')
         if result.status == StepStatus.INTERCEPTED_HOLD:
             # The minimum clearance at the accepted position can belong to a different pair.
@@ -234,7 +236,10 @@ class TianjiSimulation:
             self.last_collision = self.station.check(result.q, cutoff=self.station.collision.detection_distance)
             self.failed_trajectory = self.trajectory_sequence if self.trajectory else None
             self.holds += 1
-            self._hold('RoboGuard 已拦停双臂，请停止并同步反馈后提交新的安全目标')
+            # Discard the intercepted plan. A fresh command will start from result.q
+            # and pass through the same whole-step certificate. Faults still latch.
+            self.trajectory = None
+            self.targets.clear()
         return np.asarray(result.q)
 
     def step(self):

@@ -201,6 +201,11 @@ class TianjiControls:
                     self.follow.reset()
                     self.log_event(reason)
                 w.receipt_status.setText(reason)
+            elif sim.holds > self.last_hold:
+                self.pending_joints.clear()
+                self.sync(state)
+                self.follow.reanchor_after_hold(state.tcp_poses)
+                w.receipt_status.setText('RoboGuard 已拦停上个目标。可直接拖回或提交新的安全目标。')
             elif sim.trajectory is None and self.pending_joints:
                 pending, self.pending_joints = self.pending_joints, {}
                 self.send_joints(pending)
@@ -221,8 +226,6 @@ class TianjiControls:
             q = np.array([state.joint_positions[n] for n in sim.describe().joint_names]).reshape(2, 7)
             if sim.station:
                 self.update_collision(q)
-                if reason.startswith('RoboGuard') and self.collision:
-                    w.receipt_status.setText(f'{reason}\n{self.collision}')
             feedback = '\n'.join(s + ' J1–J7 [deg] ' + np.array2string(np.rad2deg(row), precision=2)
                                  for s, row in zip(SIDES, q, strict=True))
             w.fk_status.setText(f"{feedback}\n轨迹完成序号 {self.completed}  {self.clearance}\n{self.collision}")

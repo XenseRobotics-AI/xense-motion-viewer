@@ -216,6 +216,13 @@ class FollowInput:
         self.stop_playback('simulation reset')
         self.step_index, self.next_sample, self.paused = 0, 0., ''
 
+    def reanchor_after_hold(self, tcp_poses):
+        """Drop sampled goals and resume held grips from the accepted feedback."""
+        self.targets.clear()
+        for side in self.anchors:
+            self.angular_rates[side].fill(0)
+            self.anchors[side] = self.hands[side].copy(), tcp_poses[side].copy()
+
     def begin_grip(self, side):
         if not self.active:
             raise InputOwnershipError('Follow input is inactive or simulation is paused')
