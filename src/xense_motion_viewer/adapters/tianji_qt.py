@@ -1,4 +1,4 @@
-"""Qt inputs and feedback for a native, simulation-only Tianji controller."""
+"""Qt inputs and step clock for the offline Tianji workcell."""
 from queue import Empty, SimpleQueue
 import sys
 from time import monotonic
@@ -67,7 +67,7 @@ class _TianjiDisplay:
 
 
 class TianjiControls:
-    """Bind native trajectories, holds and measured feedback to the common station controls."""
+    """Drive station simulation from the Qt control timer and publish its accepted feedback."""
 
     def __init__(self, sim, display=None, *, xyz_range=.3):
         self.sim = sim
@@ -108,7 +108,7 @@ class TianjiControls:
             w.open_viewer.clicked.connect(lambda: display.worker.publish(self.state, w.collision_toggle.isChecked(),
                                                                          open_viewer=True))
         w.collision_toggle.setEnabled(bool(display and sim.station))
-        self.completed = sim.native.get_status().trajectory_done_sequence
+        self.completed = sim.completed
         self.last_hold = 0
         self.collision = self.clearance = self.last_reason = ''
         self.last_check = -1.
@@ -135,9 +135,11 @@ class TianjiControls:
         self.pending_joints.clear()
         self.follow.reset()
         self.sim.stop_motion()
-        self.window.tabs.setEnabled(False)
-        self.window.home_button.setEnabled(False)
-        self.window.receipt_status.setText('正在停止双臂，等候停稳反馈')
+        self.state = self.sim.snapshot()
+        self.sync(self.state)
+        self.window.tabs.setEnabled(True)
+        self.window.home_button.setEnabled(True)
+        self.window.receipt_status.setText('双臂已停稳，输入已同步至模拟反馈')
 
     def home(self):
         self.pending_joints.clear()
@@ -151,8 +153,7 @@ class TianjiControls:
 
     def edit_joints(self, side):
         # Keep the newest drag for each arm. Stop, a mode change or a hold discards pending inputs.
-        status = self.sim.native.get_status().as_dict()
-        if status['trajectory_active'] and not self.sim.hold_reason(status) and self.routes.legacy.active:
+        if self.sim.trajectory is not None and not self.sim.hold_reason and self.routes.legacy.active:
             self.pending_joints[side] = self.values('joint', side)
             self.window.receipt_status.setText('轨迹运行中，已保留最新滑条目标')
         else:
@@ -186,30 +187,24 @@ class TianjiControls:
 
     def log_event(self, message, **values):
         if self.display:
-            self.display.events.put((monotonic() - self.sim.started, message, values))
+            self.display.events.put((self.sim.time, message, values))
 
     def refresh(self):
         w, sim = self.window, self.sim
         try:
-            status = sim.native.get_status().as_dict()
-            if status['fault_code']:
-                raise RuntimeError(status['fault_message'])
-            stopped = sim.stopped_feedback(status)
-            self.state = state = stopped or sim.snapshot()
-            reason = sim.refresh_tcp(status)
+            sim.step()
+            self.state = state = sim.snapshot()
+            reason = sim.hold_reason
             if reason:
                 self.pending_joints.clear()
                 if reason != self.last_reason:
                     self.follow.reset()
                     self.log_event(reason)
                 w.receipt_status.setText(reason)
-            elif stopped is not None:
-                self.sync(stopped)
-                w.receipt_status.setText('双臂已停稳，输入已同步至模拟反馈')
-            elif not status['trajectory_active'] and self.pending_joints:
+            elif sim.trajectory is None and self.pending_joints:
                 pending, self.pending_joints = self.pending_joints, {}
                 self.send_joints(pending)
-            elif self.follow.active and not status['trajectory_active']:
+            elif self.follow.active and sim.trajectory is None:
                 try:
                     self.follow.before_step()
                 except (RuntimeError, ValueError) as exc:
@@ -219,20 +214,20 @@ class TianjiControls:
             w.tabs.setEnabled(not reason)
             w.home_button.setEnabled(not reason)
             self.last_reason = reason
-            if self.completed != status['trajectory_done_sequence']:
-                self.completed = status['trajectory_done_sequence']
-                if not self.pending_joints and not sim.targets and not sim.native.get_status().trajectory_active:
+            if self.completed != sim.completed:
+                self.completed = sim.completed
+                if not self.pending_joints and not sim.targets and sim.trajectory is None:
                     self.sync(state)
             q = np.array([state.joint_positions[n] for n in sim.describe().joint_names]).reshape(2, 7)
             if sim.station:
-                self.update_collision(q, status)
-                if reason and status['filter_latched'] and self.collision:
+                self.update_collision(q)
+                if reason.startswith('RoboGuard') and self.collision:
                     w.receipt_status.setText(f'{reason}\n{self.collision}')
             feedback = '\n'.join(s + ' J1–J7 [deg] ' + np.array2string(np.rad2deg(row), precision=2)
                                  for s, row in zip(SIDES, q, strict=True))
             w.fk_status.setText(f"{feedback}\n轨迹完成序号 {self.completed}  {self.clearance}\n{self.collision}")
             tcp = '\n'.join(s + ' TCP [m] ' + np.array2string(state.tcp_poses[s][:3, 3], precision=4) for s in SIDES)
-            w.ik_status.setText(f"{tcp}\nIK 成功 / 拒绝 {status['ik_success_count']} / {status['ik_failure_count']}  "
+            w.ik_status.setText(f"{tcp}\nIK 成功 / 拒绝 {sim.ik_successes} / {sim.ik_failures}  "
                                 f"{self.clearance}\n{self.collision}")
             if w.tabs.currentIndex() == self.follow_index:
                 self.panel.show_feedback(state.tcp_poses, state.targets, {})
@@ -246,7 +241,7 @@ class TianjiControls:
             w.sync_button.setEnabled(False)
             w.receipt_status.setText(f'仿真已停止，请重新启动 · {exc}')
 
-    def update_collision(self, q, status):
+    def update_collision(self, q):
         station = self.sim.station
         if monotonic() - self.last_check >= .2:
             hit = station.check(q, cutoff=station.collision.detection_distance)
@@ -254,16 +249,19 @@ class TianjiControls:
             self.clearance = (f'{pose_status} · 检测带内无物体对' if hit.pair is None else
                               f"{pose_status} · {' ↔ '.join(hit.pair)} · 净余量 {hit.clearance * 1000:.3f} mm")
             self.last_check = monotonic()
-        if status['filter_hold_count'] > self.last_hold:
-            self.last_hold = status['filter_hold_count']
-            index = status['filter_detail_index']
-            profile = station.collision
-            pair = (' ↔ '.join(profile.shapes[i]['name'] for i in profile.pairs[index])
-                    if 0 <= index < len(profile.pairs) else '未返回物体对')
-            self.collision = (f'上次 RoboGuard 拦停 #{self.last_hold} · 最后接受步的最小余量对 {pair} · '
-                              f"{status['filter_detail_value']*1000:.3f} mm")
-            self.log_event(self.collision, accepted_q_rad=status['filter_accepted_q'],
-                           trajectory=status['filter_failed_trajectory_sequence'], clearance_m=status['filter_detail_value'])
+        if self.sim.holds > self.last_hold:
+            self.last_hold = self.sim.holds
+            hit = self.sim.last_collision
+            pair = ' ↔ '.join(hit.pair) if hit.pair else '检测带内无物体对'
+            rejected = self.sim.rejected_path
+            if not rejected.safe and rejected.pair:
+                cause = f"候选路径未通过 · {' ↔ '.join(rejected.pair)} · 净余量 {rejected.clearance*1000:.3f} mm"
+            else:
+                cause = '候选步触及运动保护约束'
+            self.collision = (f'上次 RoboGuard 拦停 #{self.last_hold} · {cause}\n'
+                              f'最后接受位置的最近对 {pair} · 净余量 {hit.clearance*1000:.3f} mm')
+            self.log_event(self.collision, accepted_q_rad=q.ravel().tolist(),
+                           trajectory=self.sim.failed_trajectory or 0, clearance_m=hit.clearance)
 
     def close(self):
         self.routes.close()

@@ -1,6 +1,6 @@
-"""Offline M6-40 adapter. The native SDK owns interpolation, FK, IK and the send boundary."""
+"""XMV-driven M6-40 simulation using SDK kinematics and station step certification."""
+from dataclasses import dataclass
 from pathlib import Path
-from time import monotonic
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -46,12 +46,21 @@ def _guarded_station(urdf, path, tools):
     return station
 
 
+@dataclass
+class JointTrajectory:
+    start: np.ndarray
+    goal: np.ndarray
+    ticks: int
+    index: int = 0
+
+
 class TianjiSimulation:
+    period = .01  # One Qt control tick, also usable without Qt or a wall clock.
+
     def __init__(self, model='tianji-wuji', *, assembly=None, collision_profile='auto'):
         import libpytianji as sdk
 
         self.label = MODELS[model]
-        sdk_root = Path(sdk.__file__).parent
         urdf = _assembly_path(model, assembly).resolve(strict=True)
         # grasp_demo.yaml uses a -80 mm tool. TacCap's recipe uses the factory flange.
         tool_mm = -80.0 if model == 'tianji-wuji' else 0.0
@@ -100,45 +109,35 @@ class TianjiSimulation:
                                              tool_frames=tools, collision_meshes=meshes)
         neutral = URDFModel(self._description).link_transforms(dict.fromkeys(names, 0.))
         self.world_from_base = {s: neutral[f'Base_{suffix}'] for s, suffix in zip(SIDES, ('L', 'R'), strict=True)}
-        # A slider can jump straight to a distant pose. Pace Wuji manual jogging
-        # in the native interpolator before IK and per-command collision checks.
         self.tcp_linear_limit, self.tcp_angular_limit = (
             (.05, np.deg2rad(20.)) if model == 'tianji-wuji' else (1., 3.14)
         )
-        self.native = sdk.NativeTianjiController(
-            robot_ip='127.0.0.1', kinematics_config_path=str(sdk_root / 'ccs_m6_40.MvKDCfg'),
-            simulate=True, left_tool_kine=tool_kine, right_tool_kine=tool_kine,
-            max_tcp_linear_velocity_m_s=self.tcp_linear_limit, max_tcp_angular_velocity_rad_s=self.tcp_angular_limit,
-            use_application_joint_limits=True,
-            left_joint_min_rad=[specs[n].lower for n in GROUPS['left']],
-            left_joint_max_rad=[specs[n].upper for n in GROUPS['left']],
-            right_joint_min_rad=[specs[n].lower for n in GROUPS['right']],
-            right_joint_max_rad=[specs[n].upper for n in GROUPS['right']],
-        )
-        self.native.use_simulated_pinocchio(True)
-        if self.station is not None:
-            from _tianji_roboguard_filter import make_filter
-            self.native.set_command_filter(make_filter(self.station))
+        self.kinematics = sdk.PinkIKModel(tool_kine, tool_kine)
+        self.interpolation = sdk.NativeTianjiController  # Only the SDK's stateless interpolation functions.
+        self.lower = np.array([specs[n].lower for n in names]).reshape(2, 7)
+        self.upper = np.array([specs[n].upper for n in names]).reshape(2, 7)
+        self.velocity = np.minimum(np.pi, [float(joints[n].find('limit').attrib['velocity']) for n in names]).reshape(2, 7)
+        self.duration = 3.
+        self.time = 0.
         self.targets = {}
-        self.release_sequence = None
-        self.acknowledged_holds = 0
-        self.acknowledged_ik_failures = 0
-        self.duration = 3.0
-        try:
-            self.native.start()
-            # LeRobot's reset_to_initial_position is the configured bilateral Home.
-            # The native simulator starts at zero. Finish its checked Home before
-            # any Qt editor, Follow anchor or Rerun frame can sample the station.
-            self._joint_trajectory(HOME, preflight=True)
-            if not self.native.wait_for_trajectory(10):
-                raise RuntimeError('天机仿真未到达双臂初始姿态')
-            measured = np.asarray(self.native.get_state().q).reshape(2, 7)
-            if not np.allclose(measured, HOME, atol=2e-4, rtol=0):
-                raise RuntimeError('天机双臂初始姿态与模拟反馈不一致')
-            self.started = monotonic()
-        except Exception:
-            self.native.stop()
-            raise
+        self.trajectory = None
+        self.trajectory_sequence = self.completed = 0
+        self.ik_successes = self.ik_failures = 0
+        self.hold_reason = ''
+        self.holds = 0
+        self.last_collision = None
+        self.rejected_path = None
+        self.failed_trajectory = None
+
+        self.q = np.zeros_like(HOME)
+        self.submit(JointTarget('both', dict(zip(names, HOME.ravel(), strict=True))))
+        for _ in range(self.trajectory.ticks):
+            self.step()
+            if self.trajectory is None:
+                break
+        if self.hold_reason or not np.allclose(self.q, HOME, atol=1e-8, rtol=0):
+            raise RuntimeError(f'天机启动轨迹未到达 Home · {self.hold_reason}')
+        self.time = 0.
 
     def describe(self):
         return self._description
@@ -146,96 +145,137 @@ class TianjiSimulation:
     def capabilities(self):
         return self._capabilities
 
-    def snapshot(self):
-        return self._snapshot(self.native.get_state())
+    def _tcp(self, arm):
+        return np.asarray(self.kinematics.forward_kinematics(arm, self.q[arm])).reshape(4, 4)
 
-    def _snapshot(self, state):
-        positions = dict(zip(self._description.joint_names, state.q, strict=True))
-        poses = {s: self.world_from_base[s] @ np.reshape(getattr(state, f'tcp_{s}'), (4, 4)) for s in SIDES}
-        return RobotState(monotonic() - self.started, positions, tcp_poses=poses, targets=self.targets)
+    def snapshot(self):
+        positions = dict(zip(self._description.joint_names, self.q.ravel(), strict=True))
+        poses = {side: self.world_from_base[side] @ self._tcp(i) for i, side in enumerate(SIDES)}
+        return RobotState(self.time, positions, tcp_poses=poses, targets=self.targets)
+
+    def _preflight(self, start, goal):
+        # Divide long segments to bound the continuous-path verifier's proof budget.
+        count = max(1, int(np.ceil(np.max(np.abs(goal - start)) / .005)))
+        previous = start
+        for index in range(1, count + 1):
+            end = start + (goal - start) * (index / count)
+            hit = self.station.check_joint_path(previous, end)
+            if not hit.safe:
+                raise ValueError(f'轨迹预检拦截 · {hit.pair} · 净余量 {hit.clearance * 1000:.3f} mm')
+            previous = end
 
     def submit(self, command):
         command = self._capabilities.validate(command)
-        status = self.native.get_status().as_dict()
-        if status['fault_code']:
-            raise RuntimeError(status['fault_message'])
-        reason = self.hold_reason(status)
-        if reason:
-            raise ValueError(reason)
-        if status['trajectory_active']:
-            raise RuntimeError('轨迹运行中，请等待完成或先停止')
-        if isinstance(command, JointTarget):
-            q = np.array(self.native.get_state().q).reshape(2, 7)
-            if command.group == 'both':
-                q[:] = np.array(tuple(command.positions.values())).reshape(2, 7)
-            else:
-                q[SIDES.index(command.group)] = tuple(command.positions.values())
-            self._joint_trajectory(q, preflight=command.group == 'both')
-        else:
-            targets = {**self.targets, command.tcp: command.world_from_tcp}
-            self._send_tcp(targets)
-            self.targets = targets
-
-    def _joint_trajectory(self, q, *, preflight):
+        if self.hold_reason:
+            raise ValueError(self.hold_reason)
+        if self.trajectory is not None:
+            raise ValueError('轨迹运行中，请等待完成或先停止')
+        if not isinstance(command, JointTarget):
+            self.targets[command.tcp] = command.world_from_tcp
+            return
         if self.targets:
             raise ValueError('TCP 控制中，请先停止并同步反馈')
-        if preflight and self.station is not None:
-            start = np.array(self.native.get_state().q).reshape(2, 7)
-            # Bound the continuous segment proof budget as in the LeRobot Home path.
-            count = max(1, int(np.ceil(np.max(np.abs(q - start)) / .02)))
-            prev = start
-            for step in range(1, count + 1):
-                end = start + (q - start) * (step / count)
-                hit = self.station.check_joint_path(prev, end)
-                if not hit.safe:
-                    raise ValueError(f'轨迹预检拦截 · {hit.pair} · 净余量 {hit.clearance * 1000:.3f} mm')
-                prev = end
-        self.native.request_joint_trajectory(*q, self.duration)
+        if not np.isfinite(self.duration) or self.duration <= 0:
+            raise ValueError('轨迹时长必须为有限正数')
+        goal = self.q.copy()
+        for index, side in enumerate(SIDES):
+            if command.group in ('both', side):
+                goal[index] = [command.positions[n] for n in GROUPS[side]]
+        if command.group == 'both' and self.station:
+            self._preflight(self.q, goal)
+        # The peak slope of the SDK's quintic minimum-jerk curve is 1.875.
+        duration = max(self.duration, float(np.max(1.875 * np.abs(goal - self.q) / self.velocity)))
+        self.trajectory = JointTrajectory(self.q.copy(), goal, int(np.ceil(duration / self.period)))
+        self.trajectory_sequence += 1
 
-    def hold_reason(self, status):
-        if status['filter_latched'] or status['filter_hold_count'] > self.acknowledged_holds:
-            return 'RoboGuard 已拦停双臂，请停止并同步反馈后提交新的安全目标'
-        if self.release_sequence is not None:
-            return '正在停止双臂，等候停稳反馈'
-        if status['ik_failure_count'] > self.acknowledged_ik_failures:
-            return 'IK 拒绝目标，双臂已保持。请停止并同步反馈后提交新目标'
-        return ''
+    def _cartesian_candidate(self):
+        candidate = self.q.copy()
+        for index, side in enumerate(SIDES):
+            if side not in self.targets:
+                continue
+            current = self._tcp(index).ravel()
+            target = np.linalg.solve(self.world_from_base[side], self.targets[side]).ravel()
+            linear = self.interpolation.pose_translation_distance(current, target)
+            angular = self.interpolation.pose_angular_distance(current, target)
+            duration = max(self.period, linear / self.tcp_linear_limit, angular / self.tcp_angular_limit)
+            waypoint = self.interpolation.interpolate_pose(current, target, self.period / duration)
+            max_step = self.period * self.velocity[index]
+            result = self.kinematics.solve(index, waypoint, self.q[index], max_step)
+            if not result['success']:
+                self.ik_failures += 1
+                self._hold('IK 拒绝目标，双臂已保持。请停止并同步反馈后提交新目标')
+                return None
+            delta = np.asarray(result['q']) - self.q[index]
+            candidate[index] += np.clip(delta, -max_step, max_step)
+        self.ik_successes += 1
+        return candidate
 
-    def refresh_tcp(self, status):
-        reason = self.hold_reason(status)
-        if reason:
-            self.targets.clear()
+    def _certify(self, candidate):
+        from xense_roboguard import ArmInput, StepStatus
+
+        inputs = []
+        for i, q in enumerate(self.q):
+            arm = ArmInput()
+            arm.active = bool(np.any(q != candidate[i]))
+            arm.q = arm.reference = q
+            arm.joint_mode = True
+            arm.joint_lower, arm.joint_upper = self.lower[i], self.upper[i]
+            arm.max_velocity = self.velocity[i]
+            inputs.append(arm)
+        guard = self.station.guard
+        context = guard.begin_tick(inputs, self.period)
+        result = guard.certify_step(context, inputs, candidate)
+        if result.status not in (StepStatus.SAFE, StepStatus.INTERCEPTED_HOLD):
+            raise RuntimeError(f'未支持的 RoboGuard 检查结果 {result.status}')
+        if result.status == StepStatus.INTERCEPTED_HOLD:
+            # The minimum clearance at the accepted position can belong to a different pair.
+            # Ask about the proposed segment separately when reporting a stop to the operator.
+            self.rejected_path = self.station.check_joint_path(self.q, candidate)
+            self.last_collision = self.station.collision.result(result.clearance)
+            self.failed_trajectory = self.trajectory_sequence if self.trajectory else None
+            self.holds += 1
+            self._hold('RoboGuard 已拦停双臂，请停止并同步反馈后提交新的安全目标')
+        return np.asarray(result.q)
+
+    def step(self):
+        """Advance exactly one simulation tick. Reads and command submission never advance time."""
+        self.time += self.period
+        plan = self.trajectory
+        if plan is not None:
+            plan.index = min(plan.index + 1, plan.ticks)
+            if plan.index == plan.ticks:
+                candidate = plan.goal
+            else:
+                alpha = self.interpolation.minimum_jerk(plan.index / plan.ticks)
+                # Roundoff near a legal endpoint must stay within the requested segment.
+                candidate = np.clip(plan.start + alpha * (plan.goal - plan.start),
+                                    np.minimum(plan.start, plan.goal), np.maximum(plan.start, plan.goal))
         elif self.targets:
-            self._send_tcp(self.targets)
-        return reason
+            candidate = self._cartesian_candidate()
+            if candidate is None:
+                return
+        else:
+            return
+        if not np.isfinite(candidate).all() or (candidate < self.lower).any() or (candidate > self.upper).any():
+            self._hold('候选位置超出关节限位，双臂已保持。请停止并同步反馈')
+            return
+        if self.station and np.any(candidate != self.q):
+            candidate = self._certify(candidate)
+        self.q = candidate.copy()
+        if (self.trajectory is not None and plan.index == plan.ticks
+                and np.allclose(self.q, plan.goal, atol=1e-10, rtol=0)):
+            self.trajectory = None
+            self.completed = self.trajectory_sequence
 
-    def _send_tcp(self, targets):
-        active = [s in targets for s in SIDES]
-        poses = [np.linalg.solve(self.world_from_base[s], targets[s]) if s in targets
-                 else np.eye(4) for s in SIDES]
-        self.native.submit_cartesian_targets(poses[0].ravel(), poses[1].ravel(), active, active)
+    def _hold(self, reason):
+        self.trajectory = None
+        self.targets.clear()
+        self.hold_reason = reason
 
     def stop_motion(self):
-        self.targets.clear()
-        self.native.cancel()
-        identity = np.eye(4).ravel()
-        self.release_sequence = self.native.submit_cartesian_targets(identity, identity, [False, False], [True, True])
-
-    def stopped_feedback(self, status):
-        """Wait for the planner's release and the simulator's measured position/velocity."""
-        if (self.release_sequence is None or status['consumed_sequence'] < self.release_sequence
-                or status['filter_latched'] or status['trajectory_active']):
-            return None
-        state = self.native.get_state()
-        if (not state.valid or state.as_dict()['command_target_sequence'] < self.release_sequence
-                or np.max(np.abs(state.dq)) > 1e-6
-                or not np.allclose(state.q, state.last_command_q, rtol=0, atol=1e-8)):
-            return None
-        self.release_sequence = None
-        self.acknowledged_holds = status['filter_hold_count']
-        self.acknowledged_ik_failures = status['ik_failure_count']
-        return self._snapshot(state)
+        self._hold('')
+        if self.station:
+            self.station.guard.reset()
 
     def close(self):
-        self.targets.clear()
-        self.native.stop()
+        self.stop_motion()

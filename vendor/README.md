@@ -5,15 +5,14 @@
 | wheel | 用途 | 来源 |
 | --- | --- | --- |
 | libpyelite 0.1.0 | Elite 原生规划、运动学和发送限制 | [libpyelite](https://github.com/XenseRobotics-AI/libpyelite) · [构建标识](libpyelite-provenance.json) |
-| libpytianji 0.1.4 | 天机运动学、轨迹插补和仿真反馈 | [libpytianji · 0be1568](https://github.com/XenseRobotics-AI/libpytianji/tree/0be1568530c1162d878874848ddd98845f599533) |
+| libpytianji 0.1.4 | 天机运动学和轨迹插补 | [libpytianji · 0be1568](https://github.com/XenseRobotics-AI/libpytianji/tree/0be1568530c1162d878874848ddd98845f599533) |
 | xense-roboguard 0.2.0，build 4 | 双臂工位碰撞检查 | [xense-roboguard · d7cf400](https://github.com/XenseRobotics-AI/xense-roboguard/tree/d7cf40042e47896c449a6ee3e6abb8b8605b466d) |
-| lerobot-tianji-roboguard-filter 0.1.0+rg0.2.0 | 在天机原生控制循环中执行同版本碰撞检查 | [过滤器源码 · c448b57](https://github.com/XenseRobotics-AI/lerobot-xensehand/tree/c448b5780ac45fb6491005509de32ffee1d4f249/native/tianji_roboguard) |
 
-Elite 由 XMV 逐步调用 RoboGuard。天机在 SDK 内部生成运动步，启用碰撞保护的工位通过第四个包把 RoboGuard 接到控制器的 `set_command_filter()` 接口。目前默认使用该接口的工位是 `tianji-wuji`。[天机仿真说明](../docs/tianji.md)
+Elite 与天机的离线仿真都由 XMV 推进。机械臂 SDK 提供运动计算，XMV 把每一步候选关节位置交给 RoboGuard 检查，再发布获准的位置。[天机仿真说明](../docs/tianji.md)
 
 ## 更新 wheel
 
-1. 从上游获取或构建 wheel，通过团队内部渠道分发。将本机使用的包放到仓库外的 `XMV_WHEEL_DIR` 目录。过滤器静态链接 RoboGuard 核心，升级核心时需同步更新构建脚本中的源码版本并重建过滤器。[过滤器构建脚本](../scripts/build_tianji_filter.sh)
+1. 从上游获取或构建 wheel，通过团队内部渠道分发。将本机使用的包放到仓库外的 `XMV_WHEEL_DIR` 目录。
 2. 在 XMV 中更新 `requirements-qt.txt` 的文件名和 `pyproject.toml` 的版本约束。用已验证构建生成或替换 `vendor/SHA256SUMS` 中对应的记录，每行保留 SHA-256 和文件名。在仓库根目录执行以下命令核对全部安装包。
 
    ```sh

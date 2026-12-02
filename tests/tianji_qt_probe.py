@@ -1,4 +1,4 @@
-"""Operate the shared station window using the native Tianji simulation and real Qt widgets."""
+"""Operate the shared station window using the XMV-stepped Tianji simulation and real Qt widgets."""
 import hashlib
 import json
 from importlib import import_module
@@ -48,10 +48,10 @@ def drive(directory, record=False):
                 until(lambda: w.tabs.isEnabled() and '输入已同步' in w.receipt_status.text())
 
         def q():
-            return np.array(sim.native.get_state().q).reshape(2, 7)
+            return sim.q.copy()
 
         def done():
-            return sim.native.get_status().trajectory_done_sequence
+            return sim.completed
 
         def xyz(side):
             return sim.snapshot().tcp_poses[side][:3, 3].copy()
@@ -71,7 +71,7 @@ def drive(directory, record=False):
             evidence['protection'] = w.profile.text()
             evidence['roboguard_version'] = version('xense-roboguard')
             evidence['native_hashes'] = {k: hashlib.sha256(Path(import_module(k).__file__).read_bytes()).hexdigest()
-                for k in ('libpytianji._native', 'xense_roboguard._native', '_tianji_roboguard_filter')}
+                for k in ('libpytianji._native', 'xense_roboguard._native')}
             evidence['hard_shapes'] = len(sim.station.collision.shapes)
             evidence['pairs'] = len(sim.station.collision.pairs)
             if record:
@@ -83,7 +83,7 @@ def drive(directory, record=False):
             wrist = w.right_joints.controls[6].spin
             wrist.setValue(1.)
             wrist.setValue(2.)
-            until(lambda: abs(np.rad2deg(q()[1, 6]) - 2) < .005 and not sim.native.get_status().trajectory_active)
+            until(lambda: abs(np.rad2deg(q()[1, 6]) - 2) < .005 and sim.trajectory is None)
             evidence['right_J7_deg'] = float(np.rad2deg(q()[1, 6]))
             np.testing.assert_allclose(np.rad2deg(q()[0]), home[0], atol=.01)
 
@@ -121,9 +121,8 @@ def drive(directory, record=False):
             evidence['preflight'] = w.receipt_status.text()
             click('fk_left')
             until(lambda: '拦停 #' in controls.collision)
-            st = sim.native.get_status().as_dict()
-            assert st['filter_latched'] and done() == prior and not w.tabs.isEnabled()
-            accepted = np.reshape(st['filter_accepted_q'], (2, 7))
+            assert sim.hold_reason and done() == prior and not w.tabs.isEnabled()
+            accepted = q()
             until(lambda: np.max(np.abs(q() - accepted)) < .0002)
             assert sim.station.check(q()).safe
             assert not w.home_button.isEnabled()
@@ -139,12 +138,12 @@ def drive(directory, record=False):
                 retreat = accepted[0] + fraction * (before[0] - accepted[0])
                 w.left_joints.set_q(retreat)
                 click('fk_left')
-                seq = sim.native.get_status().trajectory_sequence
+                seq = sim.trajectory_sequence
                 until(lambda: done() == seq)
                 np.testing.assert_allclose(q()[0], retreat, atol=.0003)
             evidence['retreat_deg'] = np.rad2deg(q()).round(5).tolist()
             click('reset_to_home')
-            seq = sim.native.get_status().trajectory_sequence
+            seq = sim.trajectory_sequence
             until(lambda: done() == seq)
             np.testing.assert_allclose(np.rad2deg(q()), home, atol=.01)
             controls.duration.setValue(1.)
@@ -153,7 +152,7 @@ def drive(directory, record=False):
             click('stop')
             settled = q()
             click('fk_right')
-            seq = sim.native.get_status().trajectory_sequence
+            seq = sim.trajectory_sequence
             until(lambda: done() == seq)
             np.testing.assert_allclose(q(), settled, atol=1e-8, rtol=0)
             evidence['stop_resubmit_max_deg'] = float(np.rad2deg(abs(q()-settled)).max())

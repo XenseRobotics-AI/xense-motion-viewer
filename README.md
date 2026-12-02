@@ -16,10 +16,10 @@
 
 ## 安装
 
-Linux x86-64，CPython 3.12。使用具有 XMV 和 xense-description 读取权限的 GitHub 账号。递归克隆取回 Qt 所需的 URDF 和网格，跳过 Git LFS 中的 CAD、USD 文件。向团队获取[清单](vendor/README.md)中的四个原生 wheel，放到仓库外的同一目录。pip 从该目录安装它们，从包索引下载 Qt、Rerun 等通用依赖。
+Linux x86-64，CPython 3.12。使用具有 XMV 和 xense-description 读取权限的 GitHub 账号。递归克隆取回 Qt 所需的 URDF 和网格，跳过 Git LFS 中的 CAD、USD 文件。向团队获取[清单](vendor/README.md)中的三个原生 wheel，放到仓库外的同一目录。pip 从该目录安装它们，从包索引下载 Qt、Rerun 等通用依赖。
 
 ```sh
-GIT_LFS_SKIP_SMUDGE=1 git clone --recurse-submodules --branch feat/tianji-viewer-sim git@github.com:XenseRobotics-AI/xense-motion-viewer.git
+GIT_LFS_SKIP_SMUDGE=1 git clone --recurse-submodules git@github.com:XenseRobotics-AI/xense-motion-viewer.git
 cd xense-motion-viewer
 python3.12 -m venv .venv
 source .venv/bin/activate

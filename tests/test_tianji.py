@@ -10,7 +10,6 @@ import pytest
 pytest.importorskip('libpytianji')
 pytest.importorskip('xense_description')
 pytest.importorskip('xense_roboguard')
-pytest.importorskip('_tianji_roboguard_filter')
 
 from xense_motion_viewer.adapters.tianji import GROUPS, MODELS, SIDES, TianjiSimulation
 from xense_motion_viewer.control import JointTarget
@@ -25,13 +24,21 @@ def test_feedback_in_station_frame_and_named_joint_order(model):
     try:
         # TianjiArmConfig.left/right_home_joint_position_rad in LeRobot, in A/B order.
         home = np.array([[90, -60, -90, -90, 60, 0, 0], [-90, -60, 90, -90, -60, 0, 0]])
-        np.testing.assert_allclose(np.rad2deg(sim.native.get_state().q).reshape(2, 7), home, atol=.01)
+        np.testing.assert_allclose(np.rad2deg(sim.q), home, atol=.01)
         left, right = np.deg2rad(home + [[-1, 2, 1, 2, -2, 1, -2], [2, 1, -1, 1, 2, -1, 1]])
         names = GROUPS['left'] + GROUPS['right']
         sim.duration = .4
         # Reverse the map order to exercise the public named-input boundary.
         sim.submit(JointTarget('both', dict(reversed(list(zip(names, [*left, *right], strict=True))))))
-        assert sim.native.wait_for_trajectory(5)
+        # Submitting and sampling leave the simulation stationary until XMV takes a step.
+        np.testing.assert_allclose(np.rad2deg(sim.q), home, atol=.01)
+        first = sim.snapshot()
+        assert sim.snapshot().time == first.time
+        for _ in range(500):
+            sim.step()
+            if sim.trajectory is None:
+                break
+        assert sim.completed == sim.trajectory_sequence
         state = sim.snapshot()
         np.testing.assert_allclose([state.joint_positions[n] for n in names], [*left, *right], atol=.0003)
         desc = sim.describe()
@@ -60,6 +67,21 @@ def test_feedback_in_station_frame_and_named_joint_order(model):
         else:
             assert '不可用' in sim.protection
             assert any(layer == 'visual' for layer, _ in urdf.load_geometry())
+    finally:
+        sim.close()
+
+
+def test_joint_trajectory_can_land_on_urdf_limit():
+    sim = TianjiSimulation('tianji-bare')
+    try:
+        target = dict(zip(GROUPS['left'], sim.q[0], strict=True))
+        first = GROUPS['left'][0]
+        target[first] = sim.capabilities().joints[first].lower
+        sim.submit(JointTarget('left', target))
+        for _ in range(sim.trajectory.ticks):
+            sim.step()
+        assert sim.completed == sim.trajectory_sequence and not sim.hold_reason
+        assert sim.snapshot().joint_positions[first] == target[first]
     finally:
         sim.close()
 
@@ -112,8 +134,7 @@ def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
         window.left_pose.controls['x'].spin.setValue(2.5)
         wait_for(lambda: 'IK 拒绝' in window.receipt_status.text())
         before = sim.snapshot().tcp_poses['right']
-        failures = sim.native.get_status().ik_failure_count
-        held_sequence = sim.native.get_status().target_sequence
+        failures = sim.ik_failures
         x = window.right_pose.controls['x'].spin
         x.setValue(x.value() + .008)
         right = window.findChild(QPushButton, 'ik_right')
@@ -122,8 +143,7 @@ def test_unreachable_tcp_holds_both_until_synchronized(monkeypatch):
             app.processEvents()
             sleep(.01)
         assert not right.isEnabled() and not sim.targets
-        assert sim.native.get_status().target_sequence == held_sequence
-        assert sim.native.get_status().ik_failure_count == failures
+        assert sim.ik_failures == failures
         np.testing.assert_allclose(sim.snapshot().tcp_poses['right'], before, atol=1e-8)
         window.sync_button.click()
         wait_for(lambda: right.isEnabled())
