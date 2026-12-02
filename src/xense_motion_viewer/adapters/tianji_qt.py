@@ -79,6 +79,8 @@ class TianjiControls:
         bounds = {s: [(limits[n].lower, limits[n].upper) for n in GROUPS[s]] for s in SIDES}
         self.window = w = StationWindow(sim.label, sim.describe().urdf_path, sim.protection, GROUPS, bounds,
                                         self.state.tcp_poses, xyz_range=xyz_range)
+        w.mesh_status.setText(f'离线仿真 · 手动 TCP 上限 {sim.tcp_linear_limit * 1000:g} mm/s，'
+                              f'{np.rad2deg(sim.tcp_angular_limit):.0f}°/s')
         w.runtime, w.session = self, self.session
         self.duration = QDoubleSpinBox()
         self.duration.setRange(.1, 60.)
@@ -248,8 +250,9 @@ class TianjiControls:
         station = self.sim.station
         if monotonic() - self.last_check >= .2:
             hit = station.check(q, cutoff=station.collision.detection_distance)
-            self.clearance = ('当前姿态 · 检测带内无物体对' if hit.pair is None else
-                              f"当前姿态 · {' ↔ '.join(hit.pair)} · 净余量 {hit.clearance * 1000:.3f} mm")
+            pose_status = '当前姿态安全' if hit.safe else '当前姿态已越过安全余量'
+            self.clearance = (f'{pose_status} · 检测带内无物体对' if hit.pair is None else
+                              f"{pose_status} · {' ↔ '.join(hit.pair)} · 净余量 {hit.clearance * 1000:.3f} mm")
             self.last_check = monotonic()
         if status['filter_hold_count'] > self.last_hold:
             self.last_hold = status['filter_hold_count']
@@ -257,7 +260,8 @@ class TianjiControls:
             profile = station.collision
             pair = (' ↔ '.join(profile.shapes[i]['name'] for i in profile.pairs[index])
                     if 0 <= index < len(profile.pairs) else '未返回物体对')
-            self.collision = f"上次 RoboGuard 拦停 #{self.last_hold} · {pair} · 净余量 {status['filter_detail_value']*1000:.3f} mm"
+            self.collision = (f'上次 RoboGuard 拦停 #{self.last_hold} · 最后接受步的最小余量对 {pair} · '
+                              f"{status['filter_detail_value']*1000:.3f} mm")
             self.log_event(self.collision, accepted_q_rad=status['filter_accepted_q'],
                            trajectory=status['filter_failed_trajectory_sequence'], clearance_m=status['filter_detail_value'])
 

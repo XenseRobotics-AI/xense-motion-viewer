@@ -100,10 +100,15 @@ class TianjiSimulation:
                                              tool_frames=tools, collision_meshes=meshes)
         neutral = URDFModel(self._description).link_transforms(dict.fromkeys(names, 0.))
         self.world_from_base = {s: neutral[f'Base_{suffix}'] for s, suffix in zip(SIDES, ('L', 'R'), strict=True)}
+        # A slider can jump straight to a distant pose. Pace Wuji manual jogging
+        # in the native interpolator before IK and per-command collision checks.
+        self.tcp_linear_limit, self.tcp_angular_limit = (
+            (.05, np.deg2rad(20.)) if model == 'tianji-wuji' else (1., 3.14)
+        )
         self.native = sdk.NativeTianjiController(
             robot_ip='127.0.0.1', kinematics_config_path=str(sdk_root / 'ccs_m6_40.MvKDCfg'),
             simulate=True, left_tool_kine=tool_kine, right_tool_kine=tool_kine,
-            max_tcp_linear_velocity_m_s=1., max_tcp_angular_velocity_rad_s=3.14,
+            max_tcp_linear_velocity_m_s=self.tcp_linear_limit, max_tcp_angular_velocity_rad_s=self.tcp_angular_limit,
             use_application_joint_limits=True,
             left_joint_min_rad=[specs[n].lower for n in GROUPS['left']],
             left_joint_max_rad=[specs[n].upper for n in GROUPS['left']],

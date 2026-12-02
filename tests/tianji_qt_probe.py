@@ -92,10 +92,8 @@ def drive(directory, record=False):
                 click('stop')
                 before = xyz(side)
                 field = w.poses[side].controls['x'].spin
-                start_x = field.value()
-                for offset in (.002, .004, .006, .008):
-                    field.setValue(start_x + offset)
-                    until(lambda: np.linalg.norm(xyz(side) - before - [offset, 0, 0]) < .0003)
+                field.setValue(field.value() + .030)
+                until(lambda: np.linalg.norm(xyz(side) - before - [.030, 0, 0]) < .0003)
                 evidence[side + '_tcp_mm'] = ((xyz(side) - before) * 1000).round(4).tolist()
             w.grab().save(str(directory / 'tianji-shared-ik.png'))
             click('stop')
@@ -105,10 +103,8 @@ def drive(directory, record=False):
             before = xyz('left')
             start = pad.rect().center()
             QTest.mousePress(pad, Qt.LeftButton, pos=start)
-            for pixels in (2, 4, 6):
-                previous = xyz('left')
-                QTest.mouseMove(pad, start + QPoint(pixels, 0))
-                until(lambda: np.linalg.norm(xyz('left') - previous) > .001)
+            QTest.mouseMove(pad, start + QPoint(6, 0))
+            until(lambda: np.linalg.norm(xyz('left') - before - [.006, 0, 0]) < .0003)
             QTest.mouseRelease(pad, Qt.LeftButton, pos=start + QPoint(6, 0))
             evidence['follow_left_mm'] = ((xyz('left') - before) * 1000).round(4).tolist()
             w.grab().save(str(directory / 'tianji-shared-follow.png'))

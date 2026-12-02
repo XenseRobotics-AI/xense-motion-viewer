@@ -49,7 +49,7 @@ xmv-qt --model tianji-wuji
 | 右臂 | −90 | −60 | 90 | −90 | −60 | 0 | 0 |
 
 1. **FK** 拖动左右臂的关节滑条或输入角度。单侧动作保持另一侧，双臂 FK 和“双臂回启动姿态”都会预检整条关节线段（启用 RoboGuard 时）。轨迹时长默认 3 秒，规划器可按速度限制延长。
-2. **IK** 在左右 TCP 滑条设置工位坐标 XYZ（米）和固定轴 RPY（弧度）。SDK 执行 IK，页面显示实际 TCP 和 IK 状态。
+2. **IK** 在左右 TCP 滑条设置工位坐标 XYZ（米）和固定轴 RPY（弧度）。SDK 执行 IK，页面显示实际 TCP 和 IK 状态。Wuji 的手动 IK 和 Follow 共用原生插补，平移上限为 50 mm/s，旋转上限为 20°/s。
 3. **Follow** 拖动左右虚拟手柄，让 TCP 相对实际抓取时的位置跟随平移或旋转。Wuji 手指保持中立。Elite 的夹爪指令、逐周期 JSON 回放和 diagonal-08 测试场景只在相应的 Elite 模型上提供。
 4. **停止并同步反馈** 会取消双臂目标，等原生规划器释放目标且模拟反馈停稳后更新编辑框。从 TCP 切回关节控制时先点此按钮。发生碰撞或 IK 拒绝时，窗口提示双臂保持。同步后可指定安全回退，之后再操作另一臂。碰撞包络按钮只改变 Rerun 显示。
 5. 使用 `--save` 时，RRD 中的 `tianji/events` 保存保护状态、预检拒绝和原生拦停事件。原生拦停记录含 14 轴接受值（弧度）、失败轨迹序号和净余量（米）。可先关闭 Rerun，再退出控制面板，录制文件会在退出时写完。
@@ -65,6 +65,6 @@ QT_QPA_PLATFORM=offscreen .venv/tianji/bin/python tests/tianji_qt_probe.py evide
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q --ignore=tests/test_tianji.py
 ```
 
-Qt 探针从机型选择器打开 Wuji，核对双臂 Home、关节编辑值及 TCP。探针使用 FK 将右臂 J7 移至 2°，在 IK 页让左右 TCP 分四步各沿工位 X 移动 8 mm，再在 Follow 页实际拖动左手柄。随后给左 J6/J7 设置 59.76°/89.67°，分别验证双臂轨迹预检和单臂原生拦停。此路线会触发左 Link7 与 Link5 的碰撞包络；细分物体对与拦停角度随控制周期变化。Home 附近腕部几何体的净余量约为 1.1 mm；一次输入较大的 TCP 位移也可能触发原生拦停。探针核对双臂接受姿态、拦停后另一臂的约束、安全回退和再次 Home。读数写入 `evidence/tianji-ui.json`，各页截图保存为 `evidence/tianji-shared-*.png`。
+Qt 探针从机型选择器打开 Wuji，核对双臂 Home、关节编辑值及 TCP。探针使用 FK 将右臂 J7 移至 2°，在 IK 页分别一次提交沿工位 X 移动 30 mm 的左右 TCP 目标，再在 Follow 页实际拖动左手柄。随后给左 J6/J7 设置 59.76°/89.67°，分别验证双臂轨迹预检和单臂原生拦停。此路线会触发左 Link7 与 Link5 的碰撞包络；细分物体对与拦停角度随控制周期变化。Home 附近腕部几何体的净余量约为 1.1 mm。实时拦停显示的是最后接受步的最小余量对。触发拦停的约束还可能来自路径上的其他物体。例如从 Home 将左 J1 从 90° 调到 135°，沿途左腕会接近工作台，约在 110° 时侵入工位要求的安全距离。探针核对双臂接受姿态、拦停后另一臂的约束、安全回退和再次 Home。读数写入 `evidence/tianji-ui.json`，各页截图保存为 `evidence/tianji-shared-*.png`。
 
 本次验证的来源为 lerobot-xensehand `c448b578`、libpytianji `0be15685`、天机分支引用的 xense-roboguard `cea04bc0`、xense-description `ab310cff`。仿真覆盖 405 个硬碰撞几何体、7,435 对候选物体。实机仍需核验左右零位、安装与工具标定、实际手指姿态、现场桌面及软垫高度，以及厂商 J6/J7 联动限位、通信延迟和制动距离。
