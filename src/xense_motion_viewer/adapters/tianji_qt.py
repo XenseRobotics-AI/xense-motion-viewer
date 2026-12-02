@@ -92,7 +92,8 @@ class TianjiControls:
         w.home_button.setText('Reset to home · 双臂回启动姿态')
         self.pending_joints = {}
         self.synced = {}
-        self.follow = FollowInput(self.routes.follow, lambda side: sim.snapshot().tcp_poses[side], period=.01)
+        self.follow = FollowInput(self.routes.follow, lambda side: sim.snapshot().tcp_poses[side],
+                                  period=sim.period, rate_hz=1 / sim.period)
         self.panel = VirtualHandsPage(self.follow, self.routes.follow, w.receipt_status.setText)
         self.follow_index = w.tabs.addTab(self.panel, 'Follow · 虚拟手柄')
         w.follow_panel = self.panel
@@ -192,7 +193,16 @@ class TianjiControls:
     def refresh(self):
         w, sim = self.window, self.sim
         try:
+            following = self.follow.active and sim.trajectory is None and not sim.hold_reason
+            if following:
+                try:
+                    self.follow.before_step()
+                except (RuntimeError, ValueError) as exc:
+                    self.panel.error(exc)
+                    self.follow.clear_gestures()
             sim.step()
+            if following:
+                self.follow.after_step()
             self.state = state = sim.snapshot()
             reason = sim.hold_reason
             if reason:
@@ -209,13 +219,6 @@ class TianjiControls:
             elif sim.trajectory is None and self.pending_joints:
                 pending, self.pending_joints = self.pending_joints, {}
                 self.send_joints(pending)
-            elif self.follow.active and sim.trajectory is None:
-                try:
-                    self.follow.before_step()
-                except (RuntimeError, ValueError) as exc:
-                    self.panel.error(exc)
-                    self.follow.clear_gestures()
-                self.follow.after_step()
             w.tabs.setEnabled(not reason)
             w.home_button.setEnabled(not reason)
             self.last_reason = reason

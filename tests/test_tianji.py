@@ -231,3 +231,28 @@ def test_follow_keeps_grips_and_discards_stale_targets_on_collision(monkeypatch)
         np.testing.assert_allclose(sim.snapshot().tcp_poses['right'][:3, 3], before + [.003, 0., 0.], atol=.0003)
     finally:
         controls.window.close()
+
+
+def test_follow_applies_current_drag_on_each_control_tick(monkeypatch):
+    pytest.importorskip('PySide6')
+    from PySide6.QtWidgets import QApplication
+    from xense_motion_viewer.adapters.tianji_qt import TianjiControls
+
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    app = QApplication.instance() or QApplication([])
+    controls = TianjiControls(TianjiSimulation('tianji-wuji'))
+    window = controls.window
+    try:
+        window.render_timer.stop()
+        window.tabs.setCurrentIndex(controls.follow_index)
+        controls.follow.begin_grip('left')
+        start = controls.state.tcp_poses['left'][0, 3]
+        controls.follow.move_hand('left', [.003, 0., 0.])
+        controls.refresh()
+        forward = controls.state.tcp_poses['left'][0, 3]
+        assert start < forward < start + .003
+        controls.follow.move_hand('left', [-.006, 0., 0.])
+        controls.refresh()
+        assert controls.state.tcp_poses['left'][0, 3] < forward
+    finally:
+        window.close()
