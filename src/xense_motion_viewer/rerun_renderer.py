@@ -187,8 +187,7 @@ class RerunRenderer:
         target = path.startswith(root + '/targets/')
         if self.tcp_markers and (target or path.startswith(root + '/tcp/')):
             self.recording.log(path, self.rr.Points3D([[0., 0., 0.]], radii=.008 if target else .005,
-                colors=[(245, 166, 58) if target else (57, 204, 139)],
-                labels=[('Target ' if target else 'TCP ') + path.rsplit('/', 1)[-1]], show_labels=True),
+                colors=[(245, 166, 58) if target else (57, 204, 139)], show_labels=False),
                 self.rr.CoordinateFrame(self.frame_id(path)))
 
     def update(self, instance_id: str, state: RobotState):

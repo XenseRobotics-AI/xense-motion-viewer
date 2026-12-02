@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 import rerun as rr
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QPushButton
 from xense_motion_viewer.adapters.elite import EliteRerunView, make_qt_window
@@ -35,6 +35,7 @@ view.renderer.update = blocked
 app, window = make_qt_window(sim, view)
 window.show()
 toggle = next(b for b in window.findChildren(QPushButton) if b.text() == '显示碰撞包络')
+assert toggle.isVisible() and toggle.isEnabled()
 joint = window.left_joints.controls[0]; initial_joint = joint.slider.value()
 pose = window.left_pose.controls['x']; initial_pose = pose.slider.value()
 before = sim.q.copy(); ticks = []; callbacks = []; errors = []

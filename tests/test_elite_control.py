@@ -6,12 +6,33 @@ import numpy as np
 import pytest
 
 pytest.importorskip('libpyelite')
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from libpyelite.control_profile import describe_config
 from xense_motion_viewer import JointTarget, RobotSession, TcpTarget
-from xense_motion_viewer.adapters.elite import EliteStationAdapter, _simulation
+from xense_motion_viewer.adapters.elite import EliteStationAdapter, _parser, _simulation
 
 pytestmark = pytest.mark.elite
+
+
+def test_hardware_test_mode_uses_original_station_profile():
+    parser = _parser(qt=True)
+    baseline = _simulation(parser.parse_args(['--station', 'diagonal-08', '--collision-profile', 'auto']))
+    profile = baseline.assembly.root / 'collision.json'
+    original = profile.read_bytes()
+    normal_shapes = [s['name'] for s in baseline.collision.shapes]
+    for args in ([], ['--collision-profile', str(profile)]):
+        sim = _simulation(parser.parse_args(['--station', 'diagonal-08', '--hardware-test-mode', *args]))
+        assert sim._collision_layer.profile == profile
+        assert [s['name'] for s in sim.collision.shapes] == [
+            *normal_shapes, 'hardware_test_plate_left', 'hardware_test_plate_right',
+        ]
+    assert profile.read_bytes() == original
+
+
+def test_hardware_test_mode_rejects_disabled_collision():
+    args = _parser(qt=True).parse_args(['--hardware-test-mode', '--collision-profile', 'off'])
+    with pytest.raises(ValueError, match='--hardware-test-mode requires collision checking'):
+        _simulation(args)
 
 
 @pytest.mark.parametrize('station', ['diagonal-07', 'diagonal-08'])

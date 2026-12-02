@@ -456,9 +456,6 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
         def update(self, model):
             view.update(simulation)
 
-        def set_collision_visible(self, visible):
-            view.set_collision_visible(visible)
-
     window = make_window(qt, Facade(), ViewerFacade() if view else None, xyz_range)
     window.setWindowTitle(simulation.assembly.model.label + ' FK / IK / Follow — Rerun offline sandbox')
     for label in window.findChildren(qt['QLabel']):
@@ -472,6 +469,16 @@ def make_qt_window(simulation, view, *, xyz_range=0.3):
             if view:
                 button.clicked.connect(view.open)
                 button.setEnabled(getattr(view.renderer.recording, '_xmv_server', None) is not None)
+    viewer_row = next(row for row in window.findChildren(qt['QHBoxLayout'])
+                      if row.indexOf(window.mesh_status) >= 0)
+    toggle = qt['QPushButton']('显示碰撞包络')
+    toggle.setCheckable(True)
+    toggle.setEnabled(view is not None and bool(adapter.describe().collision_meshes))
+    if view:
+        toggle.setChecked(view.collision_visible)
+        toggle.toggled.connect(view.set_collision_visible)
+    viewer_row.addWidget(toggle)
+    window.collision_toggle = toggle
     receipt_label = qt['QLabel']('Input owner: qt · target submission does not mean sent or achieved.')
     receipt_label.setWordWrap(True)
     window.centralWidget().layout().addWidget(receipt_label)
@@ -590,6 +597,8 @@ def _add_model_arguments(parser):
     parser.add_argument('--station', choices=sorted({name for m in models for name in (m.id, m.station)}))
     parser.add_argument('--end-effector', choices=sorted({m.end_effector for m in models}),
                         help='End effector for the station; existing station names default to TacCap')
+    parser.add_argument('--hardware-test-mode', action='store_true',
+                        help='Enable RoboGuard virtual test plates in the offline station')
     parser.add_argument('--list-models', action='version',
                         version='\n'.join(f'{m.id}: {m.label}' for m in models))
 
@@ -617,11 +626,13 @@ def _parser(qt=False):
 
 def _simulation(args):
     try:
-        from libpyelite.sim import StationSimulation, load_recipe
+        from libpyelite.sim import load_recipe
+
+        from xense_motion_viewer.collision import GuardedStationSimulation
     except ImportError as exc:
         raise RuntimeError(
-            'Elite requires the current-production-source libpyelite wheel and its dependencies. '
-            'See README.md installation: install the matching libpyelite wheel, '
+            'Elite requires the current-production-source libpyelite wheel, xense-roboguard, and their '
+            'dependencies. See README.md installation: install both wheels, '
             'then python -m pip install -e ".[elite,rerun,qt]" from the repository. '
             f'A same-version older wheel is insufficient. Original import error: {exc}'
         ) from exc
@@ -630,10 +641,13 @@ def _simulation(args):
     collision = args.collision_profile
     if collision is None:
         collision = (settings or {}).get('native_collision_profile')
+    test_mode = getattr(args, 'hardware_test_mode', False)
     if collision in ('off', 'none', 'null'):
+        if test_mode:
+            raise ValueError('--hardware-test-mode requires collision checking; select auto or a collision profile')
         collision = None
-    return StationSimulation(station, settings=settings, collision_profile=collision,
-                             end_effector=getattr(args, 'end_effector', None))
+    return GuardedStationSimulation(station, settings=settings, collision_profile=collision,
+                                    end_effector=getattr(args, 'end_effector', None), hardware_test_mode=test_mode)
 
 
 def _open_recording_viewer(recording, port, *, prepare=None):
@@ -735,26 +749,50 @@ def record_main(argv=None):
 
 
 def _qt_environment():
-    # Configure plugins from the wheel that supplies Qt. Never call the vendor
-    # CLI bootstrap: it execs libpyelite.sim and would launch the Meshcat CLI.
+    """Point Qt at the plugin directory of the wheel that provides it.
+
+    PySide6 wheels carry an RPATH for their bundled Qt libraries, so importing
+    the bindings needs no loader help. An earlier version re-ran this module
+    through ``os.execve`` with ``LD_LIBRARY_PATH`` pointing at ``PySide6/Qt/lib``;
+    that replaced the interpreter before any output was flushed and, where the
+    directory shadows system libraries, left the child spinning at startup.
+    Never call the vendor CLI bootstrap either: it execs libpyelite.sim and would
+    launch the Meshcat CLI.
+    """
     spec = importlib.util.find_spec('PySide6')
     if spec is None or spec.origin is None:
         raise RuntimeError('Install xense-motion-viewer[qt] for the Qt input UI')
     root = Path(spec.origin).parent / 'Qt'
     if (root / 'plugins/platforms').is_dir():
-        os.environ['QT_PLUGIN_PATH'] = str(root / 'plugins')
-        os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'] = str(root / 'plugins/platforms')
+        os.environ.setdefault('QT_PLUGIN_PATH', str(root / 'plugins'))
+        os.environ.setdefault('QT_QPA_PLATFORM_PLUGIN_PATH', str(root / 'plugins/platforms'))
     return root / 'lib'
 
 
+def _load_qt_libraries(qt_lib):
+    """Load Qt's own shared libraries from the wheel only if the import fails.
+
+    ``ctypes`` loads individual libraries with ``RTLD_GLOBAL``, which lets the
+    Qt bindings resolve them without putting the whole directory on
+    ``LD_LIBRARY_PATH`` (and without re-executing the interpreter to do it).
+    """
+    try:
+        import PySide6.QtCore  # noqa: F401
+        return
+    except ImportError:
+        pass
+    if not qt_lib.is_dir():
+        return
+    import ctypes
+    for library in sorted(qt_lib.glob('libQt6*.so.6')):
+        try:
+            ctypes.CDLL(str(library), mode=ctypes.RTLD_GLOBAL)
+        except OSError:
+            continue
+
+
 def qt_main(argv=None):
-    qt_lib = _qt_environment()
-    paths = [p for p in os.environ.get('LD_LIBRARY_PATH', '').split(':') if p]
-    if (argv is None and sys.platform.startswith('linux') and
-            (qt_lib / 'libQt6Core.so.6').is_file() and (not paths or paths[0] != str(qt_lib))):
-        env = os.environ.copy()
-        env['LD_LIBRARY_PATH'] = ':'.join([str(qt_lib), *[p for p in paths if p != str(qt_lib)]])
-        os.execve(sys.executable, [sys.executable, '-m', 'xense_motion_viewer.adapters.elite', *sys.argv[1:]], env)
+    _load_qt_libraries(_qt_environment())
     parser = _parser(qt=True)
     args = parser.parse_args(argv)
     if not np.isfinite(args.xyz_range) or args.xyz_range <= 0:
@@ -794,20 +832,14 @@ def qt_main(argv=None):
         window.advance(130)
         np.testing.assert_allclose([view.adapter.grippers.opening(s) for s in ('left', 'right')],
                                    [.4, .6], atol=1e-12, rtol=0)
-        toggle = next(
-            (button for button in window.findChildren(__import__('PySide6.QtWidgets', fromlist=['QPushButton']).QPushButton)
-             if button.text() == '显示碰撞包络'), None)
-        if toggle is not None:
-            toggle.setChecked(True)
-        else:
-            view.set_collision_visible(True)
-        assert view.collision_visible
-        if toggle is not None:
-            toggle.setChecked(False)
-        else:
-            view.set_collision_visible(False)
-        assert not view.collision_visible
-        collision_toggled = True
+        toggle = window.collision_toggle
+        collision_toggled = sim.collision is not None
+        assert toggle.isEnabled() == collision_toggled
+        if collision_toggled:
+            toggle.click()
+            assert toggle.isChecked() and view.collision_visible
+            toggle.click()
+            assert not toggle.isChecked() and not view.collision_visible
         window._reset_home()
         window.render_timer.stop()
         np.testing.assert_allclose(sim.q, sim.home_q)

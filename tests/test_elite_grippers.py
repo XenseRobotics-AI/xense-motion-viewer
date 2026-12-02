@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip('libpyelite')
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from xense_motion_viewer import RobotSession
 from xense_motion_viewer.adapters.elite import EliteStationAdapter
 from xense_motion_viewer.urdf import URDFModel

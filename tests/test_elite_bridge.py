@@ -8,7 +8,7 @@ import pytest
 from rrd_reader import RrdReader
 
 pytest.importorskip('libpyelite')
-from libpyelite.sim import StationSimulation
+from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from xense_motion_viewer.adapters.elite import EliteStationAdapter
 from xense_motion_viewer.urdf import URDFModel
 
@@ -70,8 +70,14 @@ def test_qt_entry_offscreen(tmp_path, model):
                                       'ik_gripper_input_checked',
                                       'collision_toggle_checked','reset_checked'])
     assert path.stat().st_size > 1000
-    marker_paths = {chunk.entity_path for chunk in RrdReader(path).stream()
-                    if 'Points3D:positions' in chunk.to_record_batch().schema.names}
+    marker_paths = set()
+    for chunk in RrdReader(path).stream():
+        batch = chunk.to_record_batch()
+        if 'Points3D:positions' in batch.schema.names:
+            for row in batch.select(['Points3D:positions', 'Points3D:show_labels']).to_pylist():
+                if row['Points3D:positions']:
+                    assert row['Points3D:show_labels'] == [False]
+                    marker_paths.add(chunk.entity_path)
     for side in ('left', 'right'):
         for group in ('tcp', 'targets'):
             assert f'/world/robots/elite_station/{group}/{side}' in marker_paths

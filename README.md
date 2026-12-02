@@ -16,24 +16,28 @@ Elite 离线工具支持 `diagonal-07`、`diagonal-08` 两种站点，以及 RRD
 
 ## 安装
 
-需要 Python 3.12+。当前验证环境为 **CPython 3.12 / Linux x86-64**，使用与 [SDK 来源记录](vendor/libpyelite-provenance.json) 匹配的 `libpyelite` wheel。
+需要 Python 3.12+。当前验证环境为 **CPython 3.12 / Linux x86-64**，Elite 仿真使用 `libpyelite==0.1.0` 和 `xense-roboguard==0.2.0`。`pyproject.toml` 的 `elite` 可选依赖指定这两个包的版本。在本机，安装时将两个 wheel 的文件路径交给 pip，运行时 viewer 从同一个虚拟环境导入已安装的库和原生扩展。
 
-wheel 不随 Git 仓库分发，需单独取得或按来源记录构建；同为 `0.1.0` 的其他构建不保证兼容。在仓库根目录执行：
+`libpyelite` 提供站点模型、规划和限幅。启用碰撞检查时，viewer 用站点的 URDF、工具变换和碰撞配置创建 RoboGuard 的 `Station`，每个仿真周期把双臂候选关节步交给它校验，再用返回的关节位置更新仿真。以下命令使用本机开发目录的相对路径，其他机器请替换为各自的 wheel 路径。
 
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 
-# 替换为已取得的匹配 wheel 路径
-python -m pip install /path/to/libpyelite-0.1.0-cp312-cp312-linux_x86_64.whl
+python -m pip install ../lerobot-xense/third_party/libpyelite/dist/libpyelite-0.1.0-cp312-cp312-linux_x86_64.whl
+python -m pip install ../../07_roboguard/xense-roboguard/dist/xense_roboguard-0.2.0-1-cp312-cp312-linux_x86_64.whl
 python -m pip install -e '.[elite,rerun,qt]'
 ```
+
+已有环境若安装了早期 0.2.0 wheel，请运行 `python -m pip install --force-reinstall --no-deps ../../07_roboguard/xense-roboguard/dist/xense_roboguard-0.2.0-1-cp312-cp312-linux_x86_64.whl` 切换到支持启动参数的构建。
 
 Qt 仿真、离线 Policy 和在线显示统一使用 **Rerun SDK 0.26.2**，与 xense-openpi 的 LeRobot 和 teleop 依赖保持一致。请使用同环境附带的 Viewer。
 
 从旧包名升级时，先执行 `python -m pip uninstall robot-motion-workbench`，再执行上面的安装命令。安装包名为 `xense-motion-viewer`，Python 导入名为 `xense_motion_viewer`，命令前缀为 `xmv-*`。已有环境也需要重新执行安装命令，以更新 Rerun 依赖和入口。
 
 ## 快速开始
+
+每次打开新终端，在仓库根目录先运行 `source .venv/bin/activate`。Qt 启动 Rerun Viewer 时会通过 `PATH` 查找同一环境的 `rerun` 可执行文件。
 
 ```sh
 # Qt 交互面板与实时 Rerun Viewer
@@ -44,6 +48,14 @@ xmv-elite-policy
 ```
 
 Qt 提交运动目标，由原生仿真按速度、加速度与碰撞约束推进。Joint / IK / Follow 页的夹爪输入同步，0% 为闭合、100% 为张开，实际开度单独显示。碰撞包络开关只改变显示；`--collision-profile off` 才会关闭碰撞检查。
+
+在 08 TacCap 上用原配方启动离线测试板：
+
+```sh
+xmv-elite-qt --recipe ../lerobot-xense/recipes/teleop/bi_elite_cs66_rt/diagonal-08-taccap.yaml --hardware-test-mode
+```
+
+`--hardware-test-mode` 使用所选站点的 `collision.json`，也支持配方或 `--collision-profile` 指定的文件。RoboGuard 在首次碰撞检查时按双臂的起始关节角与 TCP 放置测试板。点击“显示碰撞包络”可查看两块板。更换起点后重新建站可重新放置测试板。
 
 **Follow · 虚拟手柄** 仅用于 Qt 离线仿真，提供左右臂独立输入球。左键拖动位置，滚轮调整第三轴，右键拖动旋转；按住 Q/E 可在平移时同时旋转。球代表输入设备，不附着在末端，反馈不会把它拉回。松手保留最后目标，重新抓取时从当前仿真 TCP 建立相对基准。FK/IK 与 Follow 的输入互斥，切页本身不取消 SDK 已接受的目标。
 

@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget, QSizePolicy,
 )
 
+from libpyelite.qt_layout import ControlPage
+
 from ..follow import FollowInput, FollowTrace, command_data, command_from_data, rotation_vector
 from ..control import TcpTarget
 
@@ -243,7 +245,7 @@ class HandPad(QWidget):
         p.end()
 
 
-class FollowPanel(QWidget):
+class FollowPanel(ControlPage):
     def __init__(self, simulation, adapter, runtime, inputs, report, parent=None):
         super().__init__(parent)
         self.sim, self.adapter, self.runtime = simulation, adapter, runtime
@@ -258,11 +260,11 @@ class FollowPanel(QWidget):
         self.hold_metrics = {}
         self.pads, self.observations, self.gripper_layouts = {}, {}, {}
         self.setObjectName('follow_page')
-        root = QVBoxLayout(self)
+        root = self.body
         hint = QLabel('独立手柄球 → 相对位移 / 旋转 → TCP 目标。抓取时重新锚定；松手保留目标，仿真继续。')
         hint.setWordWrap(True)
         root.addWidget(hint)
-        row = QHBoxLayout(); root.addLayout(row, 1)
+        row = self.add_row(stretch=1)
         for side, title in [('left', '左臂'), ('right', '右臂')]:
             group = QGroupBox(title + ' · 虚拟手柄')
             layout = QVBoxLayout(group); row.addWidget(group)
@@ -286,7 +288,7 @@ class FollowPanel(QWidget):
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             self.observations[side] = label; layout.addWidget(label)
             self.gripper_layouts[side] = layout
-        bar = QHBoxLayout(); root.addLayout(bar)
+        bar = self.add_row()
         self.record_button = QPushButton('从 home 新录制')
         self.stop_button = QPushButton('结束录制 / 回放')
         self.save_button = QPushButton('保存输入与反馈')
@@ -295,14 +297,16 @@ class FollowPanel(QWidget):
         self.repro_button = QPushButton('离线场景：下压＋旋转')
         for button in [self.record_button, self.stop_button, self.save_button, self.load_button, self.replay_button]:
             bar.addWidget(button)
-        scenario = QHBoxLayout(); root.addLayout(scenario)
+        scenario = self.add_row()
         self.repro_side, self.repro_angle = QComboBox(), QComboBox()
         self.repro_side.addItem('左臂', 'left'); self.repro_side.addItem('右臂', 'right')
         self.repro_angle.addItem('旋转 0.08 rad（4.6°）', .08)
         self.repro_angle.addItem('旋转 0.20 rad（11.5°）', .2)
         scenario.addWidget(self.repro_side); scenario.addWidget(self.repro_angle)
         scenario.addWidget(self.repro_button)
-        scenario.addWidget(QLabel('仅离线：显式重置起点 → 下压＋旋转 → 保持 → 撤回'), 1)
+        scenario_hint = QLabel('仅离线：显式重置起点 → 下压＋旋转 → 保持 → 撤回')
+        scenario_hint.setWordWrap(True)
+        scenario.addWidget(scenario_hint, 1)
         self.record_button.setToolTip('显式恢复仿真 home 和夹爪初始开度，清除旧目标，开始可重复的离线录制')
         self.record_button.setToolTip(self.record_button.toolTip() + '；替换当前缓存前请先保存')
         self.repro_button.setToolTip('仅仿真：恢复指定起始关节，左臂下压 12 cm＋旋转 0.08 rad，保持后撤回；不会连接真机')
@@ -314,7 +318,8 @@ class FollowPanel(QWidget):
         self.repro_button.clicked.connect(lambda: self.run(self.reproduce))
         self.status = QLabel(self.controller.message); self.status.setWordWrap(True); root.addWidget(self.status)
         info = QLabel(f'运行 SDK {self.metadata["sdk_version"]} · native SHA256 {self.metadata["native_sha256"][:16]}\n'
-                      f'{self.metadata["native_path"]}')
+                      f'{Path(self.metadata["native_path"]).name}')
+        info.setToolTip(self.metadata["native_path"])
         info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         info.setWordWrap(True); root.addWidget(info)
         self.refresh({})
