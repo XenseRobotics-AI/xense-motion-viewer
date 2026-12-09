@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 from .adapters.elite import _load_qt_libraries, _qt_environment
-from .stations import ELITE_MODELS, TIANJI_MODELS, add_station_arguments
+from .stations import ELITE_MODELS, TIANJI_MODELS, add_station_arguments, discover_sim_stations
 
 
 def _parser():
@@ -37,7 +37,7 @@ def choose_model():
     layout = QFormLayout(dialog)
     station = QComboBox()
     station.setObjectName('station')
-    for key, label in (ELITE_MODELS | TIANJI_MODELS).items():
+    for key, label in (ELITE_MODELS | TIANJI_MODELS | discover_sim_stations()).items():
         station.addItem(label, key)
     layout.addRow('机型', station)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel)
@@ -59,7 +59,14 @@ def main(argv=None, *, pick=True):
         model = choose_model()
         if model is None:
             return 0
+    sim_models = discover_sim_stations()
     try:
+        if model in sim_models:
+            if args.end_effector or args.recipe or args.hardware_test_mode or args.assembly:
+                raise ValueError(f'{model} 的末端和工位由 station.json 及其总装定义')
+            args.collision_profile = args.collision_profile or 'auto'
+            from .adapters.dual_arm_qt import run
+            return run(app, model, args)
         if model not in TIANJI_MODELS:
             if args.assembly:
                 raise ValueError('--assembly selects a Tianji assembly')
@@ -76,10 +83,13 @@ def main(argv=None, *, pick=True):
     except (ImportError, OSError, ValueError, RuntimeError, KeyError) as exc:
         if model == 'tianji-wuji' and args.collision_profile != 'off':
             message = f'Wuji 受保护仿真启动失败，运动未启用。{exc}'
+        elif model in sim_models and args.collision_profile != 'off':
+            message = f'{model} 受保护仿真启动失败，运动未启用。{exc}'
         else:
             message = f'{model} 仿真启动失败。{exc}'
         print(message, file=sys.stderr)
-        QMessageBox.critical(None, '启动失败', message)
+        if not args.no_show:
+            QMessageBox.critical(None, '启动失败', message)
         return 1
 
 
