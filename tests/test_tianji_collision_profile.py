@@ -15,7 +15,7 @@ from xense_motion_viewer.stations import STATION_ASSETS
 
 @pytest.fixture(scope='module')
 def station():
-    urdf = description.get_assembly_urdf('assembly.humanoid_tianji_m6ccs_wujihand2')
+    urdf = description.get_assembly_urdf('assembly.humanoid_tianji_m6ccs_wujihand2_table')
     arms = tuple(guard.Arm(side, GROUPS[side], f'Base_{suffix}', f'flange_{suffix}')
                  for side, suffix in (('left', 'L'), ('right', 'R')))
     return guard.Station(urdf, STATION_ASSETS / 'tianji-wuji/collision.json', arms)

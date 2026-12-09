@@ -47,6 +47,9 @@ def test_feedback_in_station_frame_and_named_joint_order(model):
             assert sim.station.urdf == desc.urdf_path
             assert sim.station.profile.is_file()
         urdf = URDFModel(desc)
+        if model == 'tianji-wuji':
+            assert desc.urdf_path.name == 'humanoid-tianji-m6ccs-wujihand2-table.urdf'
+            assert 'worktable_link' in urdf.links
         links = urdf.link_transforms(state.joint_positions)
         for side, suffix in zip(SIDES, ('L', 'R'), strict=True):
             tool = desc.tool_frames[side]

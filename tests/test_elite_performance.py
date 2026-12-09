@@ -214,8 +214,9 @@ def test_compact_recording_preserves_fk_base_mimics_tools_and_exact_collision_ba
         np.testing.assert_allclose(world(path), placements[tool.parent_link] @ tool.link_from_tool, atol=2e-7)
     source = {m.name: m for m in description.collision_meshes}
     batches = [m for layer, m in renderer._geometries[description.instance_id] if layer == 'collision']
-    assert len(source) == 351 and len(batches) == 24
-    assert sum(len(m.triangles) for m in batches) == sum(len(m.triangles) for m in source.values()) == 8148
+    assert len(source) == len(sim.collision.shapes) == 95
+    assert len(batches) == len({m.parent_link for m in description.collision_meshes}) == 29
+    assert sum(len(m.triangles) for m in batches) == sum(len(m.triangles) for m in source.values()) == 5832
     seen = []
     for batch in batches:
         members = renderer.collision_batches[description.instance_id + '/' + batch.name]

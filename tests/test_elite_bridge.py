@@ -9,6 +9,8 @@ import pytest
 from rrd_reader import RrdReader
 
 pytest.importorskip('libpyelite')
+from xense_description import get_assembly_urdf
+from xense_description.assets import ASSET_ROOT
 from xense_motion_viewer.collision import GuardedStationSimulation as StationSimulation
 from xense_motion_viewer.adapters.elite import EliteStationAdapter
 from xense_motion_viewer.stations import STATION_ASSETS
@@ -23,7 +25,8 @@ def test_production_pinocchio_link_tool_and_collision_parity(station):
     sim = StationSimulation(station, collision_profile='auto')
     adapter = EliteStationAdapter(sim)
     description = adapter.describe()
-    assert description.urdf_path.is_relative_to(STATION_ASSETS)
+    source = STATION_ASSETS if station == 'diagonal-08-dh-ag95' else ASSET_ROOT
+    assert description.urdf_path.is_relative_to(source)
     assert all(Path(config.model_path).is_relative_to(STATION_ASSETS) for config in sim.configs.values())
     assert sim._collision_layer.urdf == description.urdf_path
     assert sim._collision_layer.profile == sim.assembly.root / 'collision.json'
@@ -88,3 +91,38 @@ def test_qt_entry_offscreen(tmp_path, model):
         for group in ('tcp', 'targets'):
             assert f'/world/robots/elite_station/{group}/{side}' in marker_paths
     subprocess.run([sys.executable, '-m', 'rerun', 'rrd', 'verify', str(path)], check=True, capture_output=True)
+
+
+@pytest.mark.parametrize('station', ['diagonal-07', 'diagonal-08'])
+def test_elite_taccap_uses_standard_xense_description_table_assembly_and_guard(station):
+    sim = StationSimulation(station, collision_profile='auto')
+    adapter = EliteStationAdapter(sim)
+    desc = adapter.describe()
+    expected = get_assembly_urdf('assembly.diagonal_elite_cs66_taccap_el05_table').resolve(strict=True)
+    assert desc.urdf_path == expected
+    model = URDFModel(desc)
+    required_frames = {
+        'worktable_120cm_base', 'elite_cs66_a1_stand_base', 'column',
+        'leftCabinet', 'rightCabinet', 'head', 'head_camera_link',
+        'left_tool_taccap_mount_link', 'right_tool_taccap_mount_link',
+        'left_tool_taccap_base_link', 'right_tool_taccap_base_link',
+        'left_tool_taccap_left_finger_link', 'left_tool_taccap_right_finger_link',
+        'right_tool_taccap_left_finger_link', 'right_tool_taccap_right_finger_link',
+    }
+    assert required_frames <= set(model.links)
+    assert required_frames <= {s['frame'] for s in sim.collision.shapes}
+    geometry = model.load_geometry()
+    assert any(layer == 'visual' for layer, _ in geometry)
+    assert sim.collision_error is None and sim.last_collision.safe
+
+    q_table = sim.home_q.copy()
+    q_table[1] += 0.35
+    table_hit = sim.collision.check(sim.viewer_q(q_table))
+    assert not table_hit.safe
+    assert 'worktable_120cm_base' in {n.split('/')[0] for n in table_hit.pair}
+
+    q_cross = sim.home_q.copy()
+    q_cross[0] -= 0.7
+    q_cross[6] += 0.7
+    cross_hit = sim.collision.check(sim.viewer_q(q_cross))
+    assert not cross_hit.safe

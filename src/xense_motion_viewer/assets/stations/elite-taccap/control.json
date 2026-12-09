@@ -1,7 +1,6 @@
 {
-  "assembly_id": "assembly.diagonal_08_elite_cs66_taccap",
-  "assembly_urdf": "assembly_taccap_identified.urdf",
-  "assembly_sha256": "13b6570ab10c56cc8a053de232e7749cf3e77a0b5d81507a0c77cd5124044fd7",
+  "assembly_id": "assembly.diagonal_elite_cs66_taccap_el05_table",
+  "assembly_sha256": "07175a02417d46e2735a48dff314897365c6861ae5e851ab326ae357f2566502",
   "joint_mapping": "q_assembly = q_controller; no baked initial offsets",
   "viewer_joint_defaults": {
     "left_tool_taccap_left_finger_joint": -0.5047492196767601,
@@ -23,22 +22,22 @@
       ],
       "world_from_base": [
         [
-          -3.387403027892072e-17,
-          1.0,
-          -1.8817057464611232e-16,
-          -0.07973388657839826
+          -2.886579864025407e-15,
+          1.0000000000000002,
+          2.609024107869118e-15,
+          0.14142135623730753
         ],
         [
-          -0.7071067811865441,
-          1.0910413283569291e-16,
-          0.7071067811865509,
-          0.283883561779589
+          -0.7071067811865515,
+          -3.9968028886505635e-15,
+          0.7071067811865439,
+          0.2161066017177974
         ],
         [
-          0.7071067811865509,
-          1.5700924586837826e-16,
-          0.7071067811865441,
-          1.21650208498973
+          0.7071067811865439,
+          0.0,
+          0.7071067811865512,
+          1.2166066017177997
         ],
         [
           0.0,
@@ -61,22 +60,22 @@
       ],
       "world_from_base": [
         [
-          -2.9245824516985797e-16,
+          -2.4424906541753444e-15,
           -1.0,
-          -2.4360485149192694e-16,
-          -0.07973388657839832
+          1.942890293094024e-15,
+          0.14142135623730523
         ],
         [
-          0.7071067811865513,
-          -3.4544565953643034e-17,
-          -0.7071067811865437,
-          -0.148329641656007
+          0.7071067811865519,
+          -3.1086244689504383e-15,
+          -0.707106781186543,
+          -0.2161066017177986
         ],
         [
-          0.7071067811865437,
-          -3.790538507934076e-16,
-          0.7071067811865513,
-          1.21650208498973
+          0.707106781186543,
+          -3.3306690738754696e-16,
+          0.707106781186552,
+          1.2166066017177983
         ],
         [
           0.0,
@@ -87,7 +86,6 @@
       ]
     }
   },
-  "source_assembly_urdf": "../source_assets/assemblies/diagonal-08-elite-cs66/urdf/diagonal-08-elite-cs66-taccap.urdf",
-  "source_assembly_sha256": "5b7fa84540217b7277f17d7b47e7084ed4f6956996e63454bdf77cd9a869dfe2",
-  "payload_identification": "../taccap_identification.json"
+  "payload_identification": "../taccap_identification.json",
+  "xense_description_assembly_id": "assembly.diagonal_elite_cs66_taccap_el05_table"
 }

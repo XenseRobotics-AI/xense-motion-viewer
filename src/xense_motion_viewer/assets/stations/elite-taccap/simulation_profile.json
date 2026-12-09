@@ -125,6 +125,6 @@
   "source": {
     "path": "recipes/teleop/bi_elite_cs66_rt/diagonal-08-taccap.yaml",
     "sha256": "4be99c11705f921191e766589f7b986e39b07868157af84a96e6498a93a741fc",
-    "tcp_origin": "assembly_taccap_identified.urdf: each arm's tool_taccap_eef_link in tool0 coordinates"
+    "tcp_origin": "assembly.diagonal_elite_cs66_taccap_el05_table: each arm's tool_taccap_eef_link in tool0 coordinates"
   }
 }

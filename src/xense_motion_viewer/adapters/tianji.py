@@ -24,11 +24,16 @@ def _assembly_path(model, assembly):
         if assembly is not None:
             raise ValueError('Bare flange uses the XMV tianji-bare station')
         return STATION_ASSETS / model / 'urdf' / 'marvin_m6.urdf'
-    variant = 'wujihand2' if model == 'tianji-wuji' else 'taccap'
+    if model == 'tianji-wuji':
+        urdf_name = 'humanoid-tianji-m6ccs-wujihand2-table.urdf'
+        assembly_id = 'assembly.humanoid_tianji_m6ccs_wujihand2_table'
+    else:
+        urdf_name = 'humanoid-tianji-m6ccs-taccap.urdf'
+        assembly_id = 'assembly.humanoid_tianji_m6ccs_taccap'
     if assembly is not None:
-        return Path(assembly) / 'urdf' / f'humanoid-tianji-m6ccs-{variant}.urdf'
+        return Path(assembly) / 'urdf' / urdf_name
     from xense_description import get_assembly_urdf
-    return get_assembly_urdf(f'assembly.humanoid_tianji_m6ccs_{variant}')
+    return get_assembly_urdf(assembly_id)
 
 
 def _guarded_station(urdf, path, tools):

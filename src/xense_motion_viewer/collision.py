@@ -45,7 +45,13 @@ class _EliteAssembly(Assembly):
         self.end_effector = self.model.end_effector
         self.root = STATION_ASSETS / self.model.directory
         self.metadata = json.loads((self.root / "control.json").read_text())
-        self.urdf = self.root / self.metadata["assembly_urdf"]
+        assembly_id = self.metadata.get("xense_description_assembly_id")
+        if assembly_id is not None:
+            from xense_description import get_assembly_urdf
+
+            self.urdf = get_assembly_urdf(assembly_id).resolve(strict=True)
+        else:
+            self.urdf = self.root / self.metadata["assembly_urdf"]
 
 
 def _result_text(result):
