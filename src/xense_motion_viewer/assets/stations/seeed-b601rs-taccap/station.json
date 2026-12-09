@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "id": "seeed-b601rs-taccap",
+  "label": "Seeed reBot B601-RS · TacCap",
+  "order": 40,
+  "xense_description_assembly_id": "assembly.seeed_rebotb601rs_bi_taccap",
+  "urdf_sha256": "161eaf503018fa4cc254514cc05e44cffa79616f77c63260ef744c3dc469f78c",
+  "period_s": 0.01,
+  "default_trajectory_duration_s": 3.0,
+  "tcp_linear_limit_mps": 0.25,
+  "tcp_angular_limit_radps": 1.0,
+  "joint_velocity_cap_radps": 3.141592653589793,
+  "arms": {
+    "left": {
+      "base_link": "left_base_link",
+      "tool_link": "left_tool_taccap_eef_link",
+      "tool_offset_xyz": [0.0, 0.0, 0.0],
+      "tool_offset_rpy": [0.0, 0.0, 0.0],
+      "joints": [
+        "left_joint1",
+        "left_joint2",
+        "left_joint3",
+        "left_joint4",
+        "left_joint5",
+        "left_joint6"
+      ],
+      "home_q_rad": [0.0, 1.1345, 1.6581, -0.5236, 0.0, 0.0]
+    },
+    "right": {
+      "base_link": "right_base_link",
+      "tool_link": "right_tool_taccap_eef_link",
+      "tool_offset_xyz": [0.0, 0.0, 0.0],
+      "tool_offset_rpy": [0.0, 0.0, 0.0],
+      "joints": [
+        "right_joint1",
+        "right_joint2",
+        "right_joint3",
+        "right_joint4",
+        "right_joint5",
+        "right_joint6"
+      ],
+      "home_q_rad": [0.0, 1.1345, 1.6581, -0.5236, 0.0, 0.0]
+    }
+  },
+  "grippers": {
+    "left": {
+      "driver_joint": "left_tool_taccap_right_finger_joint",
+      "calibration": [
+        [0.0, 0.0],
+        [1.0, 0.5047492196767601]
+      ],
+      "home_opening": 1.0,
+      "max_velocity_radps": 1.0
+    },
+    "right": {
+      "driver_joint": "right_tool_taccap_right_finger_joint",
+      "calibration": [
+        [0.0, 0.0],
+        [1.0, 0.5047492196767601]
+      ],
+      "home_opening": 1.0,
+      "max_velocity_radps": 1.0
+    }
+  },
+  "collision": {
+    "profile": "collision.json",
+    "required_frames": [
+      "world",
+      "left_base_link",
+      "left_link1",
+      "left_link2",
+      "left_link3",
+      "left_link4",
+      "left_link5",
+      "left_adapter_adapter_link",
+      "left_tool_taccap_base_link",
+      "left_tool_taccap_motor_link",
+      "left_tool_taccap_camera_body_link",
+      "left_tool_taccap_left_finger_link",
+      "left_tool_taccap_right_finger_link",
+      "right_base_link",
+      "right_link1",
+      "right_link2",
+      "right_link3",
+      "right_link4",
+      "right_link5",
+      "right_adapter_adapter_link",
+      "right_tool_taccap_base_link",
+      "right_tool_taccap_motor_link",
+      "right_tool_taccap_camera_body_link",
+      "right_tool_taccap_left_finger_link",
+      "right_tool_taccap_right_finger_link"
+    ],
+    "protection_label": "RoboGuard 已启用 · Seeed 双臂与 z=0 虚拟桌面碰撞保护",
+    "gripper_max_age_s": 0.1
+  }
+}
