@@ -21,11 +21,6 @@ from ..urdf import URDFModel, xyz_rpy
 SIDES = ('left', 'right')
 
 
-def _minimum_jerk(s: float) -> float:
-    s = float(np.clip(s, 0.0, 1.0))
-    return s * s * s * (10.0 + s * (-15.0 + 6.0 * s))
-
-
 def _compact_joint_names(joints: tuple[str, ...]) -> tuple[str, ...]:
     names = []
     for index, joint in enumerate(joints):
@@ -577,7 +572,7 @@ class SimulatedGrippers:
             self.positions = self.home.copy()
         self.targets = self.positions.copy()
         self.blocked = False
-        if station is not None and self._guard_configured:
+        if station is not None:
             self.publish(station)
 
 
@@ -746,6 +741,11 @@ class DualArmSimulation:
         self.trajectory: JointTrajectory | None = None
         self.trajectory_sequence = self.completed = 0
         self.ik_successes = self.ik_failures = 0
+        self.ik_failed: dict[str, bool] = {side: False for side in SIDES}
+        self.collision_limited: dict[str, bool] = {side: False for side in SIDES}
+        self.collision_held: dict[str, bool] = {side: False for side in SIDES}
+        self._in_collision_hold = False
+        self._last_hold_pair: tuple[str, str] | None = None
         self.hold_reason = ''
         self.rejections = 0
         self.last_rejection = ''
@@ -794,6 +794,8 @@ class DualArmSimulation:
         count = max(1, int(np.ceil(max_delta / 0.005)))
         previous = {s: start[s].copy() for s in SIDES}
         for index in range(1, count + 1):
+            if self.grippers is not None:
+                self.grippers.publish(self.station)
             alpha = index / count
             end = {s: start[s] + (goal[s] - start[s]) * alpha for s in SIDES}
             hit = self.station.check_joint_path(previous, end)
@@ -810,37 +812,42 @@ class DualArmSimulation:
                 raise ValueError('Station has no simulated grippers')
             self.grippers.targets.update(command.positions)
             return
-        if self.trajectory is not None:
-            raise ValueError('轨迹运行中，请等待完成或先停止')
         if not isinstance(command, JointTarget):
+            if self.trajectory is not None:
+                self.trajectory = None
+                self.reference = {s: self.q[s].copy() for s in SIDES}
             self.targets[command.tcp] = command.world_from_tcp
             return
-        if not np.isfinite(self.duration) or self.duration <= 0:
-            raise ValueError('轨迹时长必须为有限正数')
-        goal = {side: self.q[side].copy() for side in SIDES}
+        goal = (
+            {side: self.trajectory.goal[side].copy() for side in SIDES}
+            if self.trajectory is not None
+            else {side: self.q[side].copy() for side in SIDES}
+        )
         for side in SIDES:
             if command.group in ('both', side):
                 goal[side] = np.array([command.positions[n] for n in self.arm_joints[side]], dtype=float)
         if command.group == 'both' and self.station is not None:
             self._preflight(self.q, goal)
-        min_duration = max(
-            float(np.max(1.875 * np.abs(goal[s] - self.q[s]) / self.velocity[s]))
-            for s in SIDES
-        )
-        duration = max(self.duration, min_duration)
         self.targets.clear()
         self.reference = {s: self.q[s].copy() for s in SIDES}
+        max_step = {s: 0.99 * self.velocity[s] * self.period for s in SIDES}
+        ticks = max(
+            1,
+            *(int(np.ceil(float(np.max(np.abs(goal[s] - self.q[s]) / max_step[s])))) for s in SIDES),
+        )
         self.trajectory = JointTrajectory(
             start={s: self.q[s].copy() for s in SIDES},
             goal=goal,
-            ticks=max(1, int(np.ceil(duration / self.period))),
+            ticks=ticks,
         )
         self.trajectory_sequence += 1
 
     def _cartesian_reference(self, goals: dict[str, np.ndarray]) -> list[np.ndarray] | None:
         candidate = [self.reference[side].copy() for side in SIDES]
+        any_ok = False
         for index, side in enumerate(SIDES):
             if side not in goals:
+                self.ik_failed[side] = False
                 continue
             current = self.kinematics.fk_base(side, self.reference[side])
             target = goals[side].reshape(4, 4)
@@ -854,10 +861,15 @@ class DualArmSimulation:
             )
             if not ok:
                 self.ik_failures += 1
-                self._reject_target('IK 拒绝目标，双臂保持。可直接拖回或提交新目标。')
-                return None
+                self.ik_failed[side] = True
+                # Hold only the failing arm at its current safe reference without disturbing the other arm.
+                candidate[index] = self.reference[side].copy()
+                continue
+            self.ik_failed[side] = False
             candidate[index] = q_next
-        self.ik_successes += 1
+            any_ok = True
+        if any_ok:
+            self.ik_successes += 1
         return candidate
 
     def _guard_inputs(self, goals: dict[str, np.ndarray]):
@@ -867,7 +879,7 @@ class DualArmSimulation:
         plan = self.trajectory
         for side in SIDES:
             arm = ArmInput()
-            arm.active = side in goals if plan is None else bool(np.any(plan.start[side] != plan.goal[side]))
+            arm.active = side in goals if plan is None else bool(np.any(self.q[side] != plan.goal[side]))
             arm.pending = False
             arm.q = self.q[side]
             arm.reference = self.reference[side]
@@ -892,14 +904,30 @@ class DualArmSimulation:
             advanced.append(ref if scale == 1.0 else self.q[side] + delta / scale)
         return advanced
 
-    def _intercept(self, requested, accepted) -> None:
-        req_dict = {side: np.asarray(requested[i], dtype=float) for i, side in enumerate(SIDES)}
+    def _record_collision_hold(self, requested, accepted, clearance=None) -> None:
+        """Record an Elite-style RoboGuard barrier hold without clearing targets or disturbing the other arm."""
         acc_dict = {side: np.asarray(accepted[i], dtype=float) for i, side in enumerate(SIDES)}
-        self.rejected_path = self.station.check_joint_path(self.q, req_dict)
-        self.last_collision = self.station.check(acc_dict, cutoff=self.station.collision.detection_distance)
-        self.failed_trajectory = self.trajectory_sequence if self.trajectory else None
-        self.holds += 1
-        self._reject_target('RoboGuard 已拦停上个目标。可直接拖回或提交新的安全目标。')
+        if clearance is not None:
+            hit = self.station.collision.result(clearance)
+        else:
+            hit = self.station.check(acc_dict, cutoff=self.station.collision.detection_distance)
+        self.last_collision = hit
+        pair = tuple(hit.pair) if hit.pair else None
+        if not self._in_collision_hold or pair != self._last_hold_pair:
+            req_dict = {side: np.asarray(requested[i], dtype=float) for i, side in enumerate(SIDES)}
+            self.rejected_path = self.station.check_joint_path(self.q, req_dict)
+            if pair is None and self.rejected_path.pair:
+                pair = tuple(self.rejected_path.pair)
+            self.failed_trajectory = self.trajectory_sequence if self.trajectory else None
+            self.holds += 1
+            self._in_collision_hold = True
+            self._last_hold_pair = pair
+
+    def _clear_collision_state(self) -> None:
+        self.collision_limited = {side: False for side in SIDES}
+        self.collision_held = {side: False for side in SIDES}
+        self._in_collision_hold = False
+        self._last_hold_pair = None
 
     def _guarded_step(self, goals: dict[str, np.ndarray]) -> list[np.ndarray] | None:
         from xense_roboguard import StepStatus
@@ -923,37 +951,67 @@ class DualArmSimulation:
         )
         if context.hold:
             current = [self.q[s].copy() for s in SIDES]
-            self._intercept(current, current)
+            self.collision_held = {side: True for side in SIDES}
+            self.collision_limited = {side: True for side in SIDES}
+            self._record_collision_hold(current, current, context.clearance)
+            self.reference = {side: self.q[side].copy() for side in SIDES}
             return current
         if result is None:
             return None
         if result.status not in (StepStatus.SAFE, StepStatus.RETREAT, StepStatus.INTERCEPTED_HOLD):
             raise RuntimeError(f'未支持的 RoboGuard 检查结果 {result.status}')
         accepted = [np.asarray(q_arm, dtype=float) for q_arm in result.q]
-        if result.status == StepStatus.INTERCEPTED_HOLD or any(projected.held):
-            self._intercept([np.asarray(item.reference, dtype=float) for item in inputs], accepted)
-        if self.targets:
-            self.reference = {side: np.asarray(projected.reference[i], dtype=float) for i, side in enumerate(SIDES)}
+        requested = [np.asarray(item.reference, dtype=float) for item in inputs]
+
+        held_flags = [
+            bool(projected.held[i]) or bool(result.measured_geometry_hold)
+            for i in range(len(SIDES))
+        ]
+        if result.status == StepStatus.INTERCEPTED_HOLD:
+            for i, side in enumerate(SIDES):
+                if not inputs[i].active or held_flags[i]:
+                    continue
+                stalled = float(np.max(np.abs(accepted[i] - self.q[side]))) < 1e-4
+                if stalled and bool(result.limited[i]):
+                    held_flags[i] = True
+            if not any(held_flags):
+                req_dict = {side: requested[i] for i, side in enumerate(SIDES)}
+                if not self.station.check_joint_path(self.q, req_dict).safe:
+                    for i in range(len(SIDES)):
+                        if inputs[i].active and (bool(result.limited[i]) or float(np.max(np.abs(accepted[i] - requested[i]))) > 1e-6):
+                            held_flags[i] = True
+
+        self.collision_held = {side: held_flags[i] for i, side in enumerate(SIDES)}
+        self.collision_limited = {
+            side: bool(result.limited[i]) or held_flags[i]
+            for i, side in enumerate(SIDES)
+        }
+        if any(held_flags):
+            self._record_collision_hold(requested, accepted, result.clearance)
         else:
-            self.reference = {side: accepted[i].copy() for i, side in enumerate(SIDES)}
+            self.last_collision = self.station.collision.result(result.clearance)
+            self._in_collision_hold = False
+            self._last_hold_pair = None
+
+        # Elite-style reference sync: keep free Cartesian arms on projected reference,
+        # and anchor limited/held/joint-mode arms to their certified safe accepted q.
+        for i, side in enumerate(SIDES):
+            if self.targets and not (result.changed and result.limited[i]) and not held_flags[i]:
+                self.reference[side] = np.asarray(projected.reference[i], dtype=float)
+            else:
+                self.reference[side] = accepted[i].copy()
         return accepted
 
     def _plan_reference(self, goals: dict[str, np.ndarray]) -> list[np.ndarray] | None:
         plan = self.trajectory
         if plan is not None:
             plan.index = min(plan.index + 1, plan.ticks)
-            if plan.index == plan.ticks:
-                candidate = [plan.goal[s].copy() for s in SIDES]
-            else:
-                alpha = _minimum_jerk(plan.index / plan.ticks)
-                candidate = [
-                    np.clip(
-                        plan.start[s] + alpha * (plan.goal[s] - plan.start[s]),
-                        np.minimum(plan.start[s], plan.goal[s]),
-                        np.maximum(plan.start[s], plan.goal[s]),
-                    )
-                    for s in SIDES
-                ]
+            candidate = []
+            for s in SIDES:
+                delta = plan.goal[s] - self.q[s]
+                max_step = 0.99 * self.velocity[s] * self.period
+                scale = max(1.0, float(np.max(np.abs(delta) / max_step)))
+                candidate.append(plan.goal[s].copy() if scale == 1.0 else self.q[s] + delta / scale)
         else:
             candidate = self._cartesian_reference(goals)
             if candidate is None:
@@ -971,8 +1029,11 @@ class DualArmSimulation:
     def step(self) -> None:
         """Advance exactly one simulation tick. Reads and command submission never advance time."""
         self.time += self.period
-        if self.grippers is not None and not self.hold_reason:
-            self.grippers.advance(self.period, self.q, self.station)
+        if self.grippers is not None:
+            if not self.hold_reason:
+                self.grippers.advance(self.period, self.q, self.station)
+            elif self.station is not None:
+                self.grippers.publish(self.station)
         plan = self.trajectory
         if plan is None and not self.targets:
             return
@@ -993,8 +1054,8 @@ class DualArmSimulation:
         if candidate is None:
             return
         self.q = {side: candidate[i].copy() for i, side in enumerate(SIDES)}
-        if (self.trajectory is not None and plan.index == plan.ticks
-                and all(np.allclose(self.q[s], plan.goal[s], atol=1e-10, rtol=0) for s in SIDES)):
+        if (self.trajectory is not None
+                and all(np.allclose(self.q[s], self.trajectory.goal[s], atol=1e-10, rtol=0) for s in SIDES)):
             self.trajectory = None
             self.completed = self.trajectory_sequence
 
@@ -1009,6 +1070,8 @@ class DualArmSimulation:
         self.reference = {side: self.q[side].copy() for side in SIDES}
         self.trajectory = None
         self.targets.clear()
+        self.ik_failed = {side: False for side in SIDES}
+        self._clear_collision_state()
         self.hold_reason = reason
 
     def stop_motion(self) -> None:
@@ -1019,16 +1082,28 @@ class DualArmSimulation:
             self.station.guard.reset()
 
     def reset_to_home(self) -> None:
+        home_q = {side: self.home_q[side].copy() for side in SIDES}
+        hit = None
+        if self.station is not None:
+            if self.grippers is not None:
+                self.grippers.publish(self.station)
+                q_full = self.grippers._station_full_q(self.station, home_q, self.grippers.home)
+                hit = self.station.collision.check(q_full)
+            else:
+                hit = self.station.check(home_q)
+            if not hit.safe:
+                raise RuntimeError(
+                    f'{self.id} Home 姿态碰撞校验失败 · {hit.pair} · 净余量 {hit.clearance * 1000:.3f} mm'
+                )
         self.stop_motion()
-        self.q = {side: self.home_q[side].copy() for side in SIDES}
+        self.q = home_q
         self.reference = {side: self.home_q[side].copy() for side in SIDES}
+        self.rejected_path = None
+        self.failed_trajectory = None
         if self.grippers is not None:
             self.grippers.reset(home=True, station=self.station)
         if self.station is not None:
-            hit = self.station.check(self.q)
             self.last_collision = hit
-            if not hit.safe:
-                raise RuntimeError(f'{self.id} Home 姿态碰撞校验失败 · {hit.pair}')
 
     def close(self) -> None:
         self.stop_motion()

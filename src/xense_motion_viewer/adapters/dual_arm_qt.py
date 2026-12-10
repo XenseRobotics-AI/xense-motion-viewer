@@ -7,7 +7,7 @@ import sys
 from time import monotonic
 
 import numpy as np
-from PySide6.QtWidgets import QDoubleSpinBox, QLabel, QMessageBox
+from PySide6.QtWidgets import QDoubleSpinBox, QMessageBox
 from libpyelite.sim import pose_to_xyz_rpy
 
 from ..control import JointTarget, RobotSession, TcpTarget
@@ -103,10 +103,8 @@ class DualArmControls:
         self.duration.setRange(0.1, 60.0)
         self.duration.setValue(sim.duration)
         self.duration.setSuffix(' s')
-        w.fk_buttons.addWidget(QLabel('轨迹时长'))
-        w.fk_buttons.addWidget(self.duration)
         w.sync_button.setText('停止并同步反馈')
-        w.home_button.setText('Reset to home · 双臂回启动姿态')
+        w.home_button.setText('Reset to home · 恢复启动姿态（仿真重置）')
 
         self.pending_joints: dict[str, np.ndarray] = {}
         self.synced: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
@@ -144,15 +142,26 @@ class DualArmControls:
         w.open_viewer.setEnabled(
             display is not None and getattr(display.renderer.recording, '_xmv_server', None) is not None
         )
+        self._last_fk_text: str | None = None
+        self._last_ik_text: str | None = None
+        self._event_seq = 0
+        self._last_published_event_seq = 0
+        self._last_published_signature = None
+        self._last_published_visible: bool | None = None
         if display is not None:
             w.open_viewer.clicked.connect(
-                lambda: display.worker.publish(self.state, w.collision_toggle.isChecked(), open_viewer=True)
+                lambda: self._publish_display(self.state, w.collision_toggle.isChecked(), open_viewer=True)
+            )
+            w.collision_toggle.toggled.connect(
+                lambda checked: self._publish_display(self.state, checked)
             )
         w.collision_toggle.setEnabled(bool(display and sim.station))
 
         self.completed = sim.completed
         self.last_rejection = sim.rejections
         self.last_hold = 0
+        self._was_collision_held = False
+        self._last_collision_pair: tuple[str, str] | None = None
         self.collision = self.clearance = self.last_reason = ''
         self.last_check = -1.0
         self.log_event(sim.protection)
@@ -173,6 +182,22 @@ class DualArmControls:
         if self.gripper_panel is not None:
             self.gripper_panel.sync()
 
+    def _sync_settled(self, state):
+        joints = {
+            side: np.array([state.joint_positions[n] for n in self.sim.arm_joints[side]], dtype=float)
+            for side in SIDES
+        }
+        for side in SIDES:
+            dragging_joint = any(c.slider.isSliderDown() for c in self.window.joints[side].controls)
+            if not dragging_joint:
+                self.window.joints[side].set_q(joints[side])
+                self.synced['joint', side] = (self.window.joints[side].q(), joints[side])
+            self.window.poses[side].include_pose(state.tcp_poses[side])
+            self.window.poses[side].set_pose(state.tcp_poses[side])
+            self.synced['tcp', side] = (self.window.poses[side].values(), pose_to_xyz_rpy(state.tcp_poses[side]))
+        if self.gripper_panel is not None:
+            self.gripper_panel.sync()
+
     def select_tab(self, index: int):
         self.pending_joints.clear()
         selected = index == self.follow_index
@@ -186,6 +211,10 @@ class DualArmControls:
         self.follow.reset()
         self.sim.stop_motion()
         self.state = self.sim.snapshot()
+        self._was_collision_held = False
+        self._last_collision_pair = None
+        self.collision = ''
+        self.last_check = -1.0
         self.sync(self.state)
         self.window.tabs.setEnabled(True)
         self.window.home_button.setEnabled(True)
@@ -193,10 +222,30 @@ class DualArmControls:
 
     def home(self):
         self.pending_joints.clear()
-        ok = self.submit(self.sim.home_target(), self.routes.lease)
-        if ok and self.sim.grippers is not None:
-            for side, opening in self.sim.grippers.home_openings.items():
-                self.routes.lease.submit(self.sim.grippers.target(side, opening))
+        self.follow.reset()
+        try:
+            with self.routes.lease.guard():
+                self.sim.reset_to_home()
+        except (RuntimeError, ValueError) as exc:
+            self.window.receipt_status.setText(f'回 Home 被拒绝: {exc}')
+            self.log_event(f'回 Home 被拒绝: {exc}')
+            return
+        self.state = self.sim.snapshot()
+        self.completed = self.sim.completed
+        self.last_reason = ''
+        self.last_rejection = self.sim.rejections
+        self.last_hold = self.sim.holds
+        self._was_collision_held = False
+        self._last_collision_pair = None
+        self.collision = ''
+        self.last_check = -1.0
+        self.sync(self.state)
+        self.window.tabs.setEnabled(True)
+        self.window.home_button.setEnabled(True)
+        self.window.receipt_status.setText('已恢复启动姿态与夹爪，并同步控制反馈')
+        self.log_event('已恢复启动姿态与夹爪')
+        self._update_status(self.state)
+        self._publish_display(self.state, self.window.collision_toggle.isChecked())
 
     def values(self, kind: str, side: str) -> np.ndarray:
         shown, exact = self.synced[kind, side]
@@ -204,11 +253,7 @@ class DualArmControls:
         return np.where(current == shown, exact, current)
 
     def edit_joints(self, side: str):
-        if self.sim.trajectory is not None and not self.sim.hold_reason and self.routes.legacy.active:
-            self.pending_joints[side] = self.values('joint', side)
-            self.window.receipt_status.setText('轨迹运行中，已保留最新滑条目标')
-        else:
-            self.apply_joints(side)
+        self.apply_joints(side)
 
     def apply_joints(self, side: str):
         selected = SIDES if side == 'both' else (side,)
@@ -241,9 +286,28 @@ class DualArmControls:
         self.window.receipt_status.setText(f'已提交目标 #{receipt.sequence}')
         return True
 
+    @staticmethod
+    def _state_signature(state):
+        return (
+            tuple(state.joint_positions.items()),
+            tuple((k, v.tobytes()) for k, v in state.tcp_poses.items()),
+            tuple((k, v.tobytes()) for k, v in state.targets.items()),
+            None if state.base_transform is None else state.base_transform.tobytes(),
+        )
+
+    def _publish_display(self, state, visible: bool, *, open_viewer: bool = False):
+        if self.display is None:
+            return
+        visible = bool(visible)
+        self.display.worker.publish(state, visible, open_viewer=open_viewer)
+        self._last_published_signature = self._state_signature(state)
+        self._last_published_visible = visible
+        self._last_published_event_seq = self._event_seq
+
     def log_event(self, message: str, **values):
         if self.display is not None:
             self.display.events.put((self.sim.time, message, values))
+            self._event_seq += 1
 
     def refresh(self):
         w, sim = self.window, self.sim
@@ -269,8 +333,6 @@ class DualArmControls:
             elif sim.rejections != self.last_rejection:
                 self.last_rejection = sim.rejections
                 self.pending_joints.clear()
-                self.sync(state)
-                self.follow.reanchor_after_hold(state.tcp_poses)
                 w.receipt_status.setText(sim.last_rejection)
                 if sim.holds == self.last_hold:
                     self.log_event(sim.last_rejection)
@@ -278,34 +340,38 @@ class DualArmControls:
                 pending, self.pending_joints = self.pending_joints, {}
                 self.send_joints(pending)
             w.tabs.setEnabled(not reason)
-            w.home_button.setEnabled(not reason)
+            w.home_button.setEnabled(True)
             self.last_reason = reason
             if self.completed != sim.completed:
                 self.completed = sim.completed
                 if not self.pending_joints and not sim.targets and sim.trajectory is None:
-                    self.sync(state)
+                    self._sync_settled(state)
             if self.gripper_panel is not None:
                 self.gripper_panel.refresh()
-            q = {
-                side: np.array([state.joint_positions[n] for n in sim.arm_joints[side]], dtype=float)
-                for side in SIDES
-            }
-            if sim.station is not None:
-                self.update_collision(q)
-            feedback = '\n'.join(
-                f'{s} J1–J{len(q[s])} [deg] ' + np.array2string(np.rad2deg(q[s]), precision=2)
-                for s in SIDES
-            )
-            w.fk_status.setText(f'{feedback}\n轨迹完成序号 {self.completed}  {self.clearance}\n{self.collision}')
-            tcp = '\n'.join(s + ' TCP [m] ' + np.array2string(state.tcp_poses[s][:3, 3], precision=4) for s in SIDES)
-            w.ik_status.setText(
-                f'{tcp}\nIK 成功 / 拒绝 {sim.ik_successes} / {sim.ik_failures}  '
-                f'{self.clearance}\n{self.collision}'
-            )
+            self._update_status(state)
             if w.tabs.currentIndex() == self.follow_index:
-                self.panel.show_feedback(state.tcp_poses, state.targets, {})
+                samples = {
+                    side: {
+                        'collision_hold': bool(sim.collision_held[side]),
+                        'collision_limited': bool(sim.collision_limited[side]),
+                    }
+                    for side in SIDES
+                }
+                self.panel.show_feedback(state.tcp_poses, state.targets, samples)
             if self.display is not None:
-                self.display.worker.publish(state, w.collision_toggle.isChecked())
+                visible = w.collision_toggle.isChecked()
+                signature = self._state_signature(state)
+                has_events = (
+                    self._event_seq != self._last_published_event_seq
+                    or not self.display.events.empty()
+                )
+                if (
+                    self._last_published_signature is None
+                    or signature != self._last_published_signature
+                    or visible != self._last_published_visible
+                    or has_events
+                ):
+                    self._publish_display(state, visible)
         except (RuntimeError, ValueError) as exc:
             w.render_timer.stop()
             sim.close()
@@ -314,35 +380,97 @@ class DualArmControls:
             w.sync_button.setEnabled(False)
             w.receipt_status.setText(f'仿真已停止，请重新启动 · {exc}')
 
+    def _update_status(self, state):
+        w, sim = self.window, self.sim
+        q = {
+            side: np.array([state.joint_positions[n] for n in sim.arm_joints[side]], dtype=float)
+            for side in SIDES
+        }
+        if sim.station is not None:
+            self.update_collision(q)
+        feedback = '\n'.join(
+            f'{s} J1–J{len(q[s])} [deg] ' + np.array2string(np.rad2deg(q[s]), precision=2)
+            for s in SIDES
+        )
+        fk_text = f'{feedback}\n轨迹完成序号 {self.completed}  {self.clearance}\n{self.collision}'
+        if fk_text != self._last_fk_text:
+            w.fk_status.setText(fk_text)
+            self._last_fk_text = fk_text
+        tcp = '\n'.join(s + ' TCP [m] ' + np.array2string(state.tcp_poses[s][:3, 3], precision=4) for s in SIDES)
+        ik_text = (
+            f'{tcp}\nIK 成功 / 拒绝 {sim.ik_successes} / {sim.ik_failures}  '
+            f'{self.clearance}\n{self.collision}'
+        )
+        if ik_text != self._last_ik_text:
+            w.ik_status.setText(ik_text)
+            self._last_ik_text = ik_text
+
     def update_collision(self, q: dict[str, np.ndarray]):
         station = self.sim.station
-        if monotonic() - self.last_check >= 0.2:
+        now = monotonic()
+        if now - self.last_check >= 0.2:
             hit = station.check(q, cutoff=station.collision.detection_distance)
             pose_status = '当前姿态安全' if hit.safe else '当前姿态已越过安全余量'
             self.clearance = (
                 f'{pose_status} · 检测带内无物体对' if hit.pair is None else
                 f"{pose_status} · {' ↔ '.join(hit.pair)} · 净余量 {hit.clearance * 1000:.3f} mm"
             )
-            self.last_check = monotonic()
-        if self.sim.holds > self.last_hold:
-            self.last_hold = self.sim.holds
-            hit = self.sim.last_collision
-            pair = ' ↔ '.join(hit.pair) if hit.pair else '检测带内无物体对'
+            self.last_check = now
+        is_held = any(self.sim.collision_held.values())
+        hit = self.sim.last_collision
+        current_pair = tuple(hit.pair) if (hit is not None and hit.pair) else None
+        if current_pair is None and self.sim.rejected_path is not None and self.sim.rejected_path.pair:
+            current_pair = tuple(self.sim.rejected_path.pair)
+
+        if is_held:
+            pair_text = ' ↔ '.join(current_pair) if current_pair else '检测带内无物体对'
+            clearance_mm = hit.clearance * 1000.0 if hit is not None else 0.0
             rejected = self.sim.rejected_path
             if rejected is not None and not rejected.safe and rejected.pair:
-                cause = f"候选路径未通过 · {' ↔ '.join(rejected.pair)} · 净余量 {rejected.clearance * 1000:.3f} mm"
+                cause = f"候选路径受阻 · {' ↔ '.join(rejected.pair)} · 净余量 {rejected.clearance * 1000:.3f} mm"
             else:
-                cause = '候选步触及运动保护约束'
+                cause = f'屏障限位中 · {pair_text} · 净余量 {clearance_mm:.3f} mm'
+            entered_or_changed = (
+                not self._was_collision_held
+                or current_pair != self._last_collision_pair
+                or self.sim.holds > self.last_hold
+            )
             self.collision = (
-                f'上次 RoboGuard 拦停 #{self.last_hold} · {cause}\n'
-                f'最后接受位置的最近对 {pair} · 净余量 {hit.clearance * 1000:.3f} mm'
+                f'RoboGuard 屏障限位中 #{self.sim.holds}（目标已保留） · {cause}\n'
+                f'当前安全边界最近对 {pair_text} · 净余量 {clearance_mm:.3f} mm'
+            )
+            if entered_or_changed:
+                self.last_hold = self.sim.holds
+                self._was_collision_held = True
+                self._last_collision_pair = current_pair
+                self.window.receipt_status.setText(f'RoboGuard 屏障限位中（目标已保留） · {pair_text}')
+                flat_q = np.concatenate([q[s] for s in SIDES]).tolist()
+                self.log_event(
+                    self.collision,
+                    accepted_q_rad=flat_q,
+                    trajectory=self.sim.failed_trajectory or 0,
+                    clearance_m=hit.clearance if hit is not None else 0.0,
+                )
+        elif self._was_collision_held:
+            self._was_collision_held = False
+            self._last_collision_pair = None
+            self.collision = 'RoboGuard 已解除限位 · 当前姿态安全'
+            self.log_event(self.collision)
+        elif self.sim.holds > self.last_hold:
+            # Handle brief single-tick hold that already cleared before this refresh.
+            self.last_hold = self.sim.holds
+            pair_text = ' ↔ '.join(current_pair) if current_pair else '检测带内无物体对'
+            clearance_mm = hit.clearance * 1000.0 if hit is not None else 0.0
+            self.collision = (
+                f'上次 RoboGuard 屏障限位 #{self.last_hold} · '
+                f'最近对 {pair_text} · 净余量 {clearance_mm:.3f} mm'
             )
             flat_q = np.concatenate([q[s] for s in SIDES]).tolist()
             self.log_event(
                 self.collision,
                 accepted_q_rad=flat_q,
                 trajectory=self.sim.failed_trajectory or 0,
-                clearance_m=hit.clearance,
+                clearance_m=hit.clearance if hit is not None else 0.0,
             )
 
     def close(self):
