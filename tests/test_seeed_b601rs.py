@@ -305,3 +305,93 @@ def test_qt_offscreen_smoke_and_rrd_recording(tmp_path):
     assert summary['collision_toggle_checked'] is True
     assert summary['reset_checked'] is True
     assert rrd_path.is_file() and rrd_path.stat().st_size > 0
+
+
+def test_wrist_refit_full_j4_j5_sweep_conservatism_and_real_self_collision():
+    """Verify Seeed wrist refit clears false link3<->link5 lockup while staying conservative vs raw URDF."""
+    import xml.etree.ElementTree as ET
+    import coal
+    import pinocchio as pin
+
+    sim = DualArmSimulation(STATION_ID)
+    try:
+        profile = sim.station.collision.profile
+        # Safety audit: convex vertex/face contract & non-adjacent arm links stay actively checked.
+        for shape in profile['shapes']:
+            if shape['type'] == 'convex':
+                v_count = len(shape['vertices'])
+                f_count = len(shape['faces'])
+                assert 4 <= v_count <= 256
+                assert 4 <= f_count <= 2 * v_count - 4
+
+        allowed = {frozenset(p) for p in profile['allowed_link_pairs']}
+        for side in SIDES:
+            assert frozenset((f'{side}_link3', f'{side}_link5')) not in allowed
+            assert frozenset((f'{side}_link2', f'{side}_link4')) not in allowed
+            assert frozenset((f'{side}_link1', f'{side}_link3')) not in allowed
+
+        # Load raw URDF STL meshes for link3 & link5 to verify strict conservatism (hull_dist <= raw_dist).
+        root = ET.parse(sim.spec.urdf_path).getroot()
+        loader = coal.MeshLoader()
+        raw_meshes = {}
+        for lname in ('left_link3', 'left_link5'):
+            col = root.find(f'link[@name="{lname}"]/collision')
+            mpath = (sim.spec.urdf_path.parent / col.find('geometry/mesh').attrib['filename']).resolve()
+            raw_meshes[lname] = loader.load(str(mpath), np.ones(3))
+        model = sim.station.model
+        data = model.createData()
+
+        # Full J4 x J5 sweep across URDF limits on both arms must be 100% safe and clear qp_buffer.
+        qp_threshold = profile['self_margin_m'] + profile['qp_buffer_m']
+        for side in SIDES:
+            a4s = np.linspace(sim.lower[side][3], sim.upper[side][3], 19)
+            a5s = np.linspace(sim.lower[side][4], sim.upper[side][4], 19)
+            for a4 in a4s:
+                for a5 in a5s:
+                    q = {s: sim.home_q[s].copy() for s in SIDES}
+                    q[side][3] = a4
+                    q[side][4] = a5
+                    sim.grippers.publish(sim.station)
+                    hit = sim.station.check(q, cutoff=0.06)
+                    assert hit.safe, f'{side} wrist false lockup at J4={a4:.2f}, J5={a5:.2f}: {hit}'
+                    assert hit.minimum_distance > qp_threshold
+                    if side == 'left' and hit.pair is not None:
+                        frames = {p.rsplit('/', 1)[0] for p in hit.pair}
+                        if frames == {'left_link3', 'left_link5'}:
+                            pin.framesForwardKinematics(model, data, sim.station.station_q(q))
+                            p3 = data.oMf[model.getFrameId('left_link3')]
+                            p5 = data.oMf[model.getFrameId('left_link5')]
+                            raw_d = coal.distance(
+                                raw_meshes['left_link3'], coal.Transform3s(p3.rotation, p3.translation),
+                                raw_meshes['left_link5'], coal.Transform3s(p5.rotation, p5.translation),
+                                coal.DistanceRequest(), coal.DistanceResult(),
+                            )
+                            assert hit.minimum_distance <= raw_d + 1e-9
+
+        # Live guarded_step sweep across full J4 & J5 perimeter & tightest corners completes with zero holds.
+        sim.reset_to_home()
+        holds_before = sim.holds
+        for j4, j5 in ((-1.57, -1.57), (1.57, -1.57), (1.57, 1.57), (-1.57, 1.57), (-0.25, -1.15), (-0.5236, 0.0)):
+            for side in SIDES:
+                g = sim.home_q[side].copy()
+                g[3], g[4] = j4, j5
+                sim.submit(JointTarget(side, dict(zip(sim.arm_joints[side], g, strict=True))))
+                for _ in range(150):
+                    sim.step()
+                    if sim.trajectory is None:
+                        break
+                assert sim.trajectory is None
+        assert sim.holds == holds_before
+
+        # Real same-arm fold-back self-collisions MUST still be 100% caught.
+        for ql in (
+            np.array([0.0, 1.1345, np.deg2rad(5.0), -1.57, 0.0, 0.0]),
+            np.array([0.0, np.deg2rad(175.0), np.deg2rad(5.0), -0.5236, 0.0, 0.0]),
+            np.array([0.0, 1.1345, np.deg2rad(3.0), -0.5236, 0.0, 0.0]),
+        ):
+            q_self = {s: sim.home_q[s].copy() for s in SIDES}
+            q_self['left'] = ql
+            sim.grippers.publish(sim.station)
+            assert not sim.station.check(q_self).safe
+    finally:
+        sim.close()
