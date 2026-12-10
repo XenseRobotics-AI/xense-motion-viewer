@@ -109,4 +109,48 @@ def test_viewer_launch_uses_the_installed_sdk_signature(monkeypatch, entry):
     for call in spawn.call_args_list:
         assert call.kwargs['port'] == 12345
         assert call.kwargs['connect'] is False
+        assert call.kwargs['memory_limit'] == '512MiB'
         assert call.kwargs['recording'] is recording
+
+
+@pytest.mark.parametrize('entry', ['startup', 'reopen'])
+def test_viewer_launch_prepends_venv_bin_to_path_when_missing(monkeypatch, entry):
+    import os
+    from pathlib import Path
+    import shutil
+    import sys
+    from unittest.mock import Mock, create_autospec
+    import rerun as rr
+
+    venv_bin = Path(sys.executable).parent
+    if not (venv_bin / 'rerun').is_file():
+        pytest.skip('rerun binary not sibling to sys.executable')
+
+    cleaned_path = os.pathsep.join(
+        p for p in os.environ.get('PATH', '').split(os.pathsep)
+        if p and os.path.normpath(p) != os.path.normpath(str(venv_bin))
+    )
+    monkeypatch.setenv('PATH', cleaned_path)
+    assert os.path.normpath(str(venv_bin)) not in {
+        os.path.normpath(p) for p in os.environ['PATH'].split(os.pathsep) if p
+    }
+
+    spawn = create_autospec(rr.spawn, return_value=None)
+    monkeypatch.setattr(rr, 'spawn', spawn)
+    monkeypatch.setattr(elite_module, 'connect_viewer', lambda url: None)
+    recording = SimpleNamespace(set_sinks=Mock())
+    if entry == 'startup':
+        monkeypatch.delattr(rr, 'GrpcServerSink', raising=False)
+        monkeypatch.setattr(rr, 'RecordingStream', lambda *args, **kwargs: recording)
+        elite_module._recording(None, viewer_port=12345)
+    else:
+        recording._xmv_server = SimpleNamespace(uri='unused')
+        _open_recording_viewer(recording, 12345)
+
+    entries = os.environ['PATH'].split(os.pathsep)
+    assert os.path.normpath(entries[0]) == os.path.normpath(str(venv_bin))
+    assert shutil.which('rerun') == str(venv_bin / 'rerun')
+    # Repeated calls do not duplicate the PATH entry.
+    elite_module._ensure_rerun_in_path()
+    assert sum(os.path.normpath(p) == os.path.normpath(str(venv_bin)) for p in os.environ['PATH'].split(os.pathsep) if p) == 1
+    assert all(call.kwargs['memory_limit'] == '512MiB' for call in spawn.call_args_list)

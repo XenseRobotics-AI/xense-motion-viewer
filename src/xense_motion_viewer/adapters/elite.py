@@ -583,6 +583,21 @@ def _simulation(args):
                                     end_effector=end_effector, hardware_test_mode=test_mode)
 
 
+_VIEWER_MEMORY_LIMIT = '512MiB'
+
+
+def _ensure_rerun_in_path():
+    """Ensure the interpreter's sibling ``rerun`` binary is discoverable via ``PATH``."""
+    bin_dir = Path(sys.executable).parent
+    if not (bin_dir / 'rerun').is_file():
+        return
+    bin_str = str(bin_dir)
+    current = os.environ.get('PATH', '')
+    entries = [entry for entry in current.split(os.pathsep) if entry]
+    if os.path.normpath(bin_str) not in {os.path.normpath(entry) for entry in entries}:
+        os.environ['PATH'] = f'{bin_str}{os.pathsep}{current}' if current else bin_str
+
+
 def _open_recording_viewer(recording, port, *, prepare=None):
     """Display-owner operation; never replaces sinks or reopens the file."""
     import time
@@ -590,10 +605,11 @@ def _open_recording_viewer(recording, port, *, prepare=None):
     server = getattr(recording, '_xmv_server', None)
     if server is None:
         raise RuntimeError('Live viewing was not configured; restart without --no-viewer or replay the saved RRD')
+    _ensure_rerun_in_path()
     deadline = perf_counter() + 3.
     while True:
         try:
-            rr.spawn(port=port, connect=False, recording=recording)
+            rr.spawn(port=port, connect=False, memory_limit=_VIEWER_MEMORY_LIMIT, recording=recording)
             client = connect_viewer(f'rerun+http://127.0.0.1:{port}/proxy')
             if client is None:
                 if prepare is not None:
@@ -639,7 +655,8 @@ def _recording(path, *, viewer_port=None, application_id='xense-motion-viewer-el
             sinks.append(recording._xmv_server)
         else:
             from types import SimpleNamespace
-            rr.spawn(port=viewer_port, connect=False, recording=recording)
+            _ensure_rerun_in_path()
+            rr.spawn(port=viewer_port, connect=False, memory_limit=_VIEWER_MEMORY_LIMIT, recording=recording)
             uri = f'rerun+http://127.0.0.1:{viewer_port}/proxy'
             recording._xmv_server = SimpleNamespace(uri=uri)
             recording._xmv_legacy_viewer = True
